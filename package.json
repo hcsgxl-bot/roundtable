@@ -1,0 +1,35 @@
+{
+  "name": "agent-chatroom",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.15.0 <25"
+  },
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "server": "node apps/server/index.ts",
+    "connector": "node packages/connector/index.ts",
+    "build": "vite build",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test tests/*.test.ts",
+    "test:live": "node scripts/live-check.ts",
+    "format": "prettier --write apps packages scripts tests package.json tsconfig.json vite.config.ts README.md .prettierrc.json",
+    "start": "node apps/server/index.ts"
+  },
+  "dependencies": {
+    "@fastify/cookie": "^11.0.0",
+    "@fastify/static": "^10.1.11",
+    "fastify": "^5.0.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "prettier": "^3.10.1",
+    "typescript": "^5.9.0",
+    "vite": "^7.3.0"
+  }
+}

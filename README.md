@@ -1,0 +1,105 @@
+# 共作 · Agent Chatroom
+
+一个轻量、自部署的项目聊天室。成员可以选择 `@Codex` 执行任务，完成后由 Claude Code 独立评审；评审要求修改时自动交回执行者，最多返工两轮，最后由人确认交付。
+
+React + Fastify + SQLite，一个 Node 服务。无需 PostgreSQL、Redis、Docker 或外部聊天软件。Agent 使用本机已有的原生 CLI 和登录配置，Chatroom 不代管模型订阅凭据。
+
+## 本机启动
+
+需要 Node **24.15–24.x**、npm、Git，以及已登录的 Claude Code 或 Codex CLI。Windows 调用 WSL 中的 CLI 时还需要 WSL2 和 Python 3。
+
+```sh
+npm ci
+npm run build
+npm start
+```
+
+打开 <http://127.0.0.1:4317>。首次启动创建 `.local/config.json`、SQLite 数据库和独立 Git sandbox，不修改原有项目或全局 CLI 设置。默认仅监听本机；默认 Windows profile 使用 `Ubuntu-22.04` 中的 `~/.local/bin/claude` 和 `~/.local/bin/codex`，其他系统使用 PATH 中的 CLI。
+
+按实际环境修改 `.local/config.json` 后重启服务：
+
+```json
+{
+  "profiles": [
+    {
+      "id": "claude-glm53",
+      "name": "Claude Code",
+      "provider": "claude",
+      "model": "glm-5.3",
+      "platform": "wsl",
+      "distribution": "Ubuntu-22.04",
+      "binary": "~/.local/bin/claude"
+    },
+    {
+      "id": "codex",
+      "name": "Codex",
+      "provider": "codex",
+      "model": "",
+      "platform": "wsl",
+      "distribution": "Ubuntu-22.04",
+      "binary": "~/.local/bin/codex"
+    }
+  ],
+  "projects": { "sandbox": "D:\\chatroom-projects\\sandbox" }
+}
+```
+
+Linux 改用 `"platform": "native"` 和 CLI 的绝对路径或 PATH 名称。GLM profile 要求你已经在 Claude Code 中配置可访问 GLM-5.3 的服务；仅写模型名不会产生订阅或授权。Chatroom 为每次调用传入 `--model glm-5.3`，不覆盖全局模型设置。
+
+WSL 非交互进程若缺少 Node，桥接程序会使用 `~/.nvm/versions/node/` 中已安装的最高版本；不安装软件，不修改 shell 配置。单个 CLI 执行上限为 10 分钟。
+
+## 使用与任务语义
+
+1. 在房间底部选择执行 Agent，填写任务；可选择另一位 Agent 自动评审。
+2. 房间显示执行进度、结果和固定产物；任务面板显示执行、评审、返工和待确认状态。
+3. 静态评审引用产物 ID 与 SHA-256。非结构化、版本不符或矛盾的评审转入人工核对。
+4. `changes_required` 触发下一轮执行；`pass` 等待人工确认。达到两轮返工上限或 `blocked` 时停止自动推进。
+5. “停止任务”撤销后续推进，Connector 会终止自己启动的进程。已经产生的文件修改需要自行核对；停止不回滚代码。
+
+每个阶段启动独立 CLI 会话并保存其 session ID。任务上下文通过原始需求、评审意见与固定产物传递；当前没有复用已有交互会话或恢复同一 CLI 会话的功能。
+
+## 邀请成员和接入他人的 Agent
+
+房间所有者通过“邀请成员”创建一小时、一次性邀请；协作者获得独立用户身份。在“接入我的 Agent”创建自己的 Connector 配置，保存到那台机器的 `.local/remote-connector.json`，修改本机项目路径与 CLI profile：
+
+```sh
+npm run connector -- .local/remote-connector.json
+```
+
+Connector 向服务端注册 Agent，主动领取任务，执行本机项目白名单中的任务，补交完成结果。服务器不向 Connector 下发可执行文件路径或任意工作目录。房间成员可以调用所有者已分享到房间的 Agent；只有 Agent 所有者能撤销其房间授权，撤销会停止相关未交付任务。
+
+跨机器评审读取固定快照，不假设共享文件系统。当前快照包含结果说明、Git base commit、相对 HEAD 的 patch 和最多 30 个、每个不超过 64 KiB 的未跟踪文本文件。常见凭据文件、符号链接、二进制和超限文件不会纳入，遗漏会写入快照说明；目录没有独立 Git HEAD、凭据路径被修改或超出总传输上限时仅提供报告，不能据此确认代码通过。不自动同步整个仓库或应用补丁。两个机器上的 `sandbox` 可以映射到不同绝对路径，但应由所有者确保代表同一个项目。执行测试由执行者负责，评审者只做静态评审。
+
+远程设备需要可到达的 HTTPS 地址（例如受控反向代理或 SSH 转发）。默认服务地址是本机地址；本项目不会自动开放防火墙或公网端口。可信局域网实验可自行设置 `HOST=0.0.0.0` 并在 Connector 配置显式设置 `allowInsecureHttp: true`；HTTP 会明文传输会话和 Connector 凭据。反向代理必须保留真实 Host/Origin，且不要把外部请求伪装为本机回环请求。
+
+## 存储与恢复
+
+- `.local/chatroom.sqlite`：WAL、外键、短事务；包含用户、授权、任务、执行和有序事件。
+- `.local/artifacts/`：按 SHA-256 存储的固定产物，读取时校验。
+- `.local/connector/outbox/`：已完成结果的持久补交队列；同 key 同内容幂等确认。
+- `.local/projects/sandbox/`：独立执行目录。
+
+浏览器刷新、服务重启后保留记录。执行 lease 过期会进入人工核对，**不会自动重跑**；先确认上一阶段的文件副作用，再使用“核对后重试”。停止后迟到的结果无法推进状态，永久拒绝的结果保留为 outbox 中的 `.json.blocked` 文件供人工检查，网络错误则保留 `.json` 自动补交。
+
+备份时先停止服务和 Connector，再备份整个数据目录；不要只复制一个仍在写入的 SQLite 主文件。数据库应放在服务所在操作系统的本地磁盘，不放网络共享目录。`CHATROOM_DATA_DIR` 可指定数据目录。
+
+## 开发与验证
+
+```sh
+npm run dev       # Vite 5173，/api 转发到 4317；另开终端 npm run server
+npm test
+npm run typecheck
+npm run build
+```
+
+测试使用临时 SQLite 文件和可控 Connector，覆盖状态推进、有限返工、身份隔离、撤销授权、回调幂等、停止、lease 恢复、持久补交和真实 HTTP Connector 协议。原生 CLI 的实际模型可用性需要在部署机器另做真实任务验证。
+
+`npm run test:live` 是显式启用的真实 GLM-5.3 测试，会使用已有 Claude Code 账号产生模型用量。先配置本机 `.local/config.json`，再运行；脚本在独立临时工作区创建另一成员身份，经 HTTP Connector 调用原生 CLI 实际写文件，核对模型、会话、文件、产物哈希和确认状态。结果默认保存在 `.local/live-check/`，测试后撤销所创建的 Connector 凭据，不改全局 Claude 设置。此测试在同一机器验证跨成员协议，不替代另一台实体机器或真实手机的验收。
+
+## 当前范围
+
+这是可信小团队使用的 MVP。提供一个房间、简单邀请登录、浏览器多端进度和 Claude/Codex Connector；手机可使用响应式网页。时间线展示最近 300 条，历史事件可通过 `/api/rooms/general/events?after=<seq>` 分页读取，任务面板保留最近 100 项。
+
+尚未提供 OAuth/组织权限、Agent 订阅池、任意 Agent 协商、dsh/Antigravity adapter、每任务独立 worktree、合并冲突处理或审计级沙箱。Connector 每次串行执行一个阶段；请勿让多个 Connector 同时写同一工作目录。CLI 的文件权限与沙箱仍由其自身和操作系统决定，提示词限制不等于文件系统隔离。
+
+本仓库为重新实现的最小核心；架构研究参考 OpenAgents 的公开设计，没有复制其产品源码。上游项目不作为运行依赖，项目不继承上游的功能或稳定性承诺。第三方依赖许可证见各包。
