@@ -165,7 +165,12 @@ test('其他成员需单独身份，不能调用未共享 Agent 或读取别的�
     session = s.redeem(invite);
   assert.equal(s.authenticate(session.token).user_id, session.user);
   assert.throws(() => s.redeem(invite), /失效/);
-  s.exec('INSERT INTO rooms VALUES(?,?,?)', 'private', '私有', '');
+  s.exec(
+    'INSERT INTO rooms(id,name,description) VALUES(?,?,?)',
+    'private',
+    '私有',
+    '',
+  );
   assert.throws(() => s.snapshot(session.user, 'private'), /访问权限/);
   assert.throws(
     () => s.setGrant(session.user, 'general', 'a', false),

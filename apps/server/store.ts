@@ -34,15 +34,42 @@ export class Store {
       CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT,room_id TEXT REFERENCES rooms(id),actor_id TEXT NOT NULL,task_id TEXT,run_id TEXT,type TEXT NOT NULL,payload TEXT NOT NULL,event_key TEXT UNIQUE,payload_hash TEXT,created_at INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS events_room_seq ON events(room_id,seq);
       CREATE INDEX IF NOT EXISTS runs_queue ON runs(connector_id,state,created_at);
-      PRAGMA user_version=1;`);
+      `);
+    // Additive migration: preserve existing rooms, tasks, events and grants.
+    const columns = new Set(
+      this.all('PRAGMA table_info(rooms)').map((c) => c.name),
+    );
+    if (!columns.has('project_key'))
+      this.db.exec(
+        "ALTER TABLE rooms ADD COLUMN project_key TEXT NOT NULL DEFAULT 'sandbox'",
+      );
+    if (!columns.has('archived'))
+      this.db.exec(
+        'ALTER TABLE rooms ADD COLUMN archived INTEGER NOT NULL DEFAULT 0',
+      );
+    if (!columns.has('created_at'))
+      this.db.exec(
+        'ALTER TABLE rooms ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0',
+      );
+    if (
+      !this.all('PRAGMA table_info(room_members)').some(
+        (c) => c.name === 'pinned',
+      )
+    )
+      this.db.exec(
+        'ALTER TABLE room_members ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0',
+      );
+    this.db.exec('PRAGMA user_version=2');
     this.db
       .prepare('INSERT OR IGNORE INTO users VALUES(?,?)')
       .run('owner', '你');
     this.db
-      .prepare('INSERT OR IGNORE INTO rooms VALUES(?,?,?)')
+      .prepare('INSERT OR IGNORE INTO rooms(id,name,description) VALUES(?,?,?)')
       .run('general', '项目工作室', '把想法变成任务，让不同 Agent 接力完成。');
     this.db
-      .prepare('INSERT OR IGNORE INTO room_members VALUES(?,?,?)')
+      .prepare(
+        'INSERT OR IGNORE INTO room_members(room_id,user_id,role) VALUES(?,?,?)',
+      )
       .run('general', 'owner', 'owner');
   }
   one(sql: string, ...values: any[]): any {
@@ -75,8 +102,126 @@ export class Store {
     )
       throw new AppError(403, '你没有这个房间的访问权限');
   }
-  canInvoke(user: string, room: string, agent: string) {
+  roomOwner(user: string, room: string) {
     this.member(user, room);
+    if (
+      !this.one(
+        "SELECT 1 FROM room_members WHERE room_id=? AND user_id=? AND role='owner'",
+        room,
+        user,
+      )
+    )
+      throw new AppError(403, '仅项目所有者可修改项目');
+  }
+  writableRoom(user: string, room: string) {
+    this.member(user, room);
+    const row = this.one('SELECT * FROM rooms WHERE id=?', room);
+    if (row.archived) throw new AppError(409, '项目已归档，请先恢复项目');
+    return row;
+  }
+  rooms(user: string) {
+    return this.all(
+      'SELECT r.*,m.role,m.pinned FROM rooms r JOIN room_members m ON m.room_id=r.id WHERE m.user_id=? ORDER BY r.archived,m.pinned DESC,r.created_at DESC,r.id',
+      user,
+    );
+  }
+  createRoom(user: string, name: string, agentIds: string[], key: string) {
+    const title = name.trim();
+    if (!title || title.length > 80)
+      throw new AppError(400, '项目名称须为 1–80 个字符');
+    const agents = [...new Set(agentIds)].sort(),
+      scoped = `room-create:${user}:${key}`;
+    const fingerprint = hash(JSON.stringify({ name: title, agents }));
+    return this.transaction(() => {
+      const old = this.one('SELECT * FROM events WHERE event_key=?', scoped);
+      if (old) {
+        if (old.payload_hash !== fingerprint)
+          throw new AppError(409, '同一个创建标识不能用于不同项目');
+        this.member(user, old.room_id);
+        return this.one('SELECT * FROM rooms WHERE id=?', old.room_id);
+      }
+      for (const a of agents)
+        if (
+          !this.one('SELECT 1 FROM agents WHERE id=? AND owner_id=?', a, user)
+        )
+          throw new AppError(
+            403,
+            '新项目只能加入你自己的 Agent，其他成员需在项目内重新授权',
+          );
+      const room = id(),
+        project = `project-${room}`;
+      this.exec(
+        'INSERT INTO rooms(id,name,description,project_key,created_at) VALUES(?,?,?,?,?)',
+        room,
+        title,
+        '',
+        project,
+        Date.now(),
+      );
+      this.exec(
+        'INSERT INTO room_members(room_id,user_id,role) VALUES(?,?,?)',
+        room,
+        user,
+        'owner',
+      );
+      for (const a of agents)
+        this.exec('INSERT INTO room_agents VALUES(?,?,1)', room, a);
+      this.emit(
+        room,
+        user,
+        'room.created',
+        { name: title },
+        undefined,
+        undefined,
+        scoped,
+        fingerprint,
+      );
+      return this.one('SELECT * FROM rooms WHERE id=?', room);
+    });
+  }
+  updateRoom(
+    user: string,
+    room: string,
+    patch: { name?: string; archived?: boolean },
+  ) {
+    this.roomOwner(user, room);
+    return this.transaction(() => {
+      if (patch.name !== undefined) {
+        const name = patch.name.trim();
+        if (!name || name.length > 80)
+          throw new AppError(400, '项目名称须为 1–80 个字符');
+        this.exec('UPDATE rooms SET name=? WHERE id=?', name, room);
+      }
+      if (patch.archived !== undefined) {
+        if (
+          patch.archived &&
+          this.one(
+            "SELECT 1 FROM tasks WHERE room_id=? AND state NOT IN ('done','cancelled')",
+            room,
+          )
+        )
+          throw new AppError(409, '还有未结束的任务，请先完成或停止任务');
+        this.exec(
+          'UPDATE rooms SET archived=? WHERE id=?',
+          patch.archived ? 1 : 0,
+          room,
+        );
+      }
+      this.emit(room, user, 'room.updated', patch);
+      return this.one('SELECT * FROM rooms WHERE id=?', room);
+    });
+  }
+  pinRoom(user: string, room: string, pinned: boolean) {
+    this.member(user, room);
+    this.exec(
+      'UPDATE room_members SET pinned=? WHERE room_id=? AND user_id=?',
+      pinned ? 1 : 0,
+      room,
+      user,
+    );
+  }
+  canInvoke(user: string, room: string, agent: string) {
+    this.writableRoom(user, room);
     const row = this.one(
       'SELECT a.* FROM agents a JOIN room_agents g ON g.agent_id=a.id WHERE g.room_id=? AND a.id=? AND g.active=1',
       room,
@@ -147,7 +292,7 @@ export class Store {
     });
   }
   invite(owner: string, room: string, name: string) {
-    this.member(owner, room);
+    this.writableRoom(owner, room);
     if (
       !this.one(
         "SELECT 1 FROM room_members WHERE room_id=? AND user_id=? AND role='owner'",
@@ -159,7 +304,12 @@ export class Store {
     return this.transaction(() => {
       const user = id();
       this.exec('INSERT INTO users VALUES(?,?)', user, name);
-      this.exec('INSERT INTO room_members VALUES(?,?,?)', room, user, 'member');
+      this.exec(
+        'INSERT INTO room_members(room_id,user_id,role) VALUES(?,?,?)',
+        room,
+        user,
+        'member',
+      );
       this.emit(room, owner, 'member.joined', { user_id: user, name });
       return this.token(user, 'invite', undefined, 3600000);
     });
@@ -182,7 +332,7 @@ export class Store {
     spec: { id?: string; name: string; provider: string; model: string },
     room = 'general',
   ) {
-    this.member(owner, room);
+    this.writableRoom(owner, room);
     if (
       !this.one(
         'SELECT 1 FROM connectors WHERE id=? AND owner_id=?',
@@ -247,6 +397,15 @@ export class Store {
     this.member(user, room);
     return {
       room: this.one('SELECT * FROM rooms WHERE id=?', room),
+      role: this.one(
+        'SELECT role FROM room_members WHERE room_id=? AND user_id=?',
+        room,
+        user,
+      ).role,
+      owned_agents: this.all(
+        'SELECT id,name,provider,model,connector_id FROM agents WHERE owner_id=? ORDER BY name,id',
+        user,
+      ),
       members: this.all(
         'SELECT u.id,u.name,m.role FROM users u JOIN room_members m ON m.user_id=u.id WHERE m.room_id=?',
         room,
@@ -255,6 +414,16 @@ export class Store {
         'SELECT a.*,c.last_seen,g.active FROM agents a JOIN connectors c ON c.id=a.connector_id JOIN room_agents g ON g.agent_id=a.id WHERE g.room_id=?',
         room,
       ),
+      // Shared agents can be busy in another project. Expose only activity,
+      // never the other project's names, prompts, task IDs or results.
+      agent_activity: this.all(
+        "SELECT r.agent_id, max(CASE WHEN r.state='running' THEN 2 ELSE 1 END) AS activity FROM runs r JOIN room_agents g ON g.agent_id=r.agent_id WHERE g.room_id=? AND r.state IN ('running','queued') GROUP BY r.agent_id",
+        room,
+      ).map((r) => ({
+        id: `activity:${r.agent_id}`,
+        agent_id: r.agent_id,
+        state: r.activity === 2 ? 'running' : 'queued',
+      })),
       tasks: this.all(
         'SELECT * FROM tasks WHERE room_id=? ORDER BY created_at DESC LIMIT 100',
         room,
@@ -280,7 +449,7 @@ export class Store {
     ).map((e) => ({ ...e, payload: JSON.parse(e.payload) }));
   }
   message(user: string, room: string, text: string, key: string) {
-    this.member(user, room);
+    this.writableRoom(user, room);
     const scoped = `message:${user}:${key}`,
       fingerprint = hash(JSON.stringify({ room, text }));
     return this.transaction(() => {
@@ -308,9 +477,12 @@ export class Store {
       agent_id: agent,
       reviewer_id: reviewer,
       prompt,
-      project_key = 'sandbox',
+      project_key: requestedProject,
       key,
     } = data;
+    const project_key = this.writableRoom(user, room).project_key;
+    if (requestedProject && requestedProject !== project_key)
+      throw new AppError(400, '任务目录与当前项目不匹配');
     this.canInvoke(user, room, agent);
     if (reviewer) this.canInvoke(user, room, reviewer);
     if (reviewer === agent) throw new AppError(400, '执行者和评审者应独立');
@@ -377,7 +549,10 @@ export class Store {
     project: string,
     key: string,
   ) {
-    this.member(user, room);
+    const projectKey = this.writableRoom(user, room).project_key;
+    if (project && project !== projectKey)
+      throw new AppError(400, '任务目录与当前项目不匹配');
+    project = projectKey;
     const scoped = `dispatch:${user}:${key}`,
       fingerprint = hash(JSON.stringify({ room, text, project }));
     return this.transaction(() => {

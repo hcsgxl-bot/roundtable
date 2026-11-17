@@ -205,6 +205,7 @@ export function Composer({
           </div>
         )}
         <textarea
+          dir="auto"
           ref={input}
           aria-label="任务或消息"
           aria-expanded={menuOpen}

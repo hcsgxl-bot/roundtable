@@ -4,8 +4,9 @@ import './style.css';
 import { requestId, copyText } from './browser.ts';
 import qrcode from 'qrcode-generator';
 import { Composer, MentionText } from './Composer.tsx';
-import { agentHandles } from '../../../packages/contracts/mentions.ts';
 import { agentActivity, conversationEvents } from './activity.ts';
+import { Projects } from './Projects.tsx';
+import { Dialog, Icon, ProjectMenu } from './ui.tsx';
 
 function qrImage(url: string) {
   const code = qrcode(0, 'M');
@@ -41,6 +42,35 @@ async function api(path: string, options: any = {}) {
 const post = (path: string, body: any) =>
   api(path, { method: 'POST', body: JSON.stringify(body) });
 function App() {
+  const [rooms, setRooms] = useState<any[]>([]),
+    [switching, setSwitching] = useState(false),
+    [navigation, setNavigation] = useState(false),
+    [details, setDetails] = useState(true);
+  const roomRef = useRef(''),
+    loadedRoomRef = useRef(''),
+    loadGeneration = useRef(0);
+  const [narrow, setNarrow] = useState(
+    () => matchMedia('(max-width:1150px)').matches,
+  );
+  useEffect(() => {
+    const media = matchMedia('(max-width:1150px)'),
+      change = () => setNarrow(media.matches);
+    media.addEventListener('change', change);
+    return () => media.removeEventListener('change', change);
+  }, []);
+  const [theme, setTheme] = useState(() => {
+    try {
+      return localStorage.getItem('chatroom-theme') || 'system';
+    } catch {
+      return 'system';
+    }
+  });
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    try {
+      localStorage.setItem('chatroom-theme', theme);
+    } catch {}
+  }, [theme]);
   const [snapshot, setSnapshot] = useState<any>(null),
     [error, setError] = useState(''),
     [loadError, setLoadError] = useState(''),
@@ -56,21 +86,66 @@ function App() {
     [mobilePanel, setMobilePanel] = useState(false);
   const bottom = useRef<HTMLDivElement>(null),
     refreshTimer = useRef<any>(null);
-  async function load() {
+  async function load(preferred?: string) {
+    const generation = ++loadGeneration.current;
     try {
-      const data = await api('/rooms/general');
+      const list = await api('/rooms');
+      if (generation !== loadGeneration.current) return;
+      let saved = '';
+      try {
+        saved = localStorage.getItem('chatroom-project') || '';
+      } catch {}
+      const desired =
+        preferred ||
+        roomRef.current ||
+        new URLSearchParams(location.search).get('project') ||
+        saved;
+      const room =
+        list.find((r: any) => r.id === desired) ||
+        list.find((r: any) => !r.archived) ||
+        list[0];
+      if (!room) throw new Error('没有可访问的项目');
+      const data = await api('/rooms/' + encodeURIComponent(room.id));
+      if (generation !== loadGeneration.current) return;
+      roomRef.current = room.id;
+      loadedRoomRef.current = room.id;
+      setRooms(list);
       setSnapshot(data);
+      try {
+        localStorage.setItem('chatroom-project', room.id);
+      } catch {}
+      const url = new URL(location.href);
+      url.searchParams.set('project', room.id);
+      history.replaceState({}, '', url);
       setLoadError('');
       setLogin(false);
-      if (data.tasks.length)
-        setSelected((previous) => previous || data.tasks[0].id);
+      setSelected((previous) =>
+        data.tasks.some((t: any) => t.id === previous)
+          ? previous
+          : data.tasks[0]?.id || '',
+      );
     } catch (e) {
+      if (generation !== loadGeneration.current) return;
+      roomRef.current = loadedRoomRef.current;
       setLoadError(
         (e as Error).message === 'Failed to fetch'
           ? '暂时无法连接工作室，正在重试…'
           : (e as Error).message,
       );
+    } finally {
+      if (generation === loadGeneration.current) setSwitching(false);
     }
+  }
+  async function chooseProject(id: string) {
+    setNavigation(false);
+    if (id === roomRef.current) return;
+    roomRef.current = id;
+    setSwitching(true);
+    setDraftSeed(null);
+    setError('');
+    setNavigation(false);
+    setMobilePanel(false);
+    await load(id);
   }
   useEffect(() => {
     (async () => {
@@ -78,7 +153,9 @@ function App() {
       try {
         if (invitation) {
           await post('/session/redeem', { token: invitation });
-          history.replaceState({}, '', location.pathname);
+          const url = new URL(location.href);
+          url.searchParams.delete('invite');
+          history.replaceState({}, '', url);
         } else {
           try {
             await api('/rooms');
@@ -95,7 +172,10 @@ function App() {
   useEffect(() => {
     if (!snapshot) return;
     const stream = new EventSource(
-      '/api/rooms/general/stream?after=' + (snapshot.events.at(-1)?.seq || 0),
+      '/api/rooms/' +
+        encodeURIComponent(snapshot.room.id) +
+        '/stream?after=' +
+        (snapshot.events.at(-1)?.seq || 0),
     );
     stream.onmessage = () => {
       if (!refreshTimer.current)
@@ -104,24 +184,51 @@ function App() {
           load();
         }, 200);
     };
-    const timer = setInterval(load, 15000);
+    const timer = setInterval(() => load(), 15000);
     return () => {
       stream.close();
       clearInterval(timer);
       clearTimeout(refreshTimer.current);
       refreshTimer.current = null;
     };
-  }, [!!snapshot]);
+  }, [snapshot?.room.id]);
   useEffect(() => {
     bottom.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
   }, [snapshot?.events.at(-1)?.seq]);
+  useEffect(() => {
+    if (snapshot) document.title = snapshot.room.name + ' · 共作';
+  }, [snapshot?.room.id, snapshot?.room.name]);
+  useEffect(() => {
+    const close = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setNavigation(false);
+        setMobilePanel(false);
+      }
+    };
+    window.addEventListener('keydown', close);
+    return () => window.removeEventListener('keydown', close);
+  }, []);
+  useEffect(() => {
+    if (narrow && navigation)
+      document
+        .querySelector<HTMLButtonElement>('.sidebar .projects-heading button')
+        ?.focus();
+    else if (narrow && mobilePanel)
+      document
+        .querySelector<HTMLButtonElement>('.inspector-header button')
+        ?.focus();
+  }, [navigation, mobilePanel, narrow]);
   async function send(text: string, key: string) {
     setError('');
-    const result = await post('/rooms/general/dispatches', {
-      text,
-      project_key: 'sandbox',
-      key,
-    });
+    const room = snapshot.room.id;
+    const result = await post(
+      '/rooms/' + encodeURIComponent(room) + '/dispatches',
+      {
+        text,
+        key,
+      },
+    );
+    if (roomRef.current !== room) return;
     if (result.task_ids[0]) setSelected(result.task_ids[0]);
     await load();
   }
@@ -178,7 +285,7 @@ function App() {
       const config = {
         url: snapshot.share_origin || location.origin,
         token: c.token,
-        room: 'general',
+        room: snapshot.room.id,
         profiles: [
           {
             id: 'claude-' + requestId(),
@@ -189,7 +296,7 @@ function App() {
             binary: 'claude',
           },
         ],
-        projects: { sandbox: '/absolute/path/to/project' },
+        projects: { [snapshot.room.project_key]: '/absolute/path/to/project' },
       };
       setModal({
         type: 'connector',
@@ -215,12 +322,82 @@ function App() {
       setModal((previous) => ({ ...previous, copyHint: (e as Error).message }));
     }
   }
+  function newProject() {
+    setModal({
+      type: 'project',
+      title: '新建项目',
+      name: '',
+      key: requestId(),
+      agents: snapshot.owned_agents
+        .filter((a: any) =>
+          snapshot.agents.some((b: any) => b.id === a.id && b.active),
+        )
+        .map((a: any) => a.id),
+    });
+    setNavigation(false);
+  }
+  async function projectAction(kind: string) {
+    const room = snapshot.room;
+    if (kind === 'rename')
+      setModal({
+        type: 'project',
+        title: '重命名项目',
+        room: room.id,
+        name: room.name,
+      });
+    if (kind === 'invite') {
+      setInviteName('');
+      setModal({ type: 'invite', title: '邀请成员' });
+    }
+    if (kind === 'agents') {
+      setInviteName('');
+      setModal({ type: 'connector', title: '管理 Agent' });
+    }
+    try {
+      if (kind === 'pin')
+        await post(`/rooms/${room.id}/preferences`, {
+          pinned: !rooms.find((r) => r.id === room.id)?.pinned,
+        });
+      if (kind === 'archive')
+        await api(`/rooms/${room.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ archived: !room.archived }),
+        });
+      if (['pin', 'archive'].includes(kind)) await load();
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
+  async function saveProject(e: React.FormEvent) {
+    e.preventDefault();
+    const editing = modal;
+    setModal({ ...editing, busy: true, error: '' });
+    try {
+      const room = editing.room
+        ? await api(`/rooms/${editing.room}`, {
+            method: 'PATCH',
+            body: JSON.stringify({ name: editing.name }),
+          })
+        : await post('/rooms', {
+            name: editing.name,
+            agent_ids: editing.agents,
+            key: editing.key,
+          });
+      setModal(null);
+      setNavigation(false);
+      setDraftSeed(null);
+      setSwitching(true);
+      roomRef.current = room.id;
+      await load(room.id);
+    } catch (e) {
+      setModal({ ...editing, busy: false, error: (e as Error).message });
+    }
+  }
   if (login)
     return (
       <div className="login">
         <div className="brand-mark">共</div>
-        <h1>加入你的工作室</h1>
-        <p>用邀请连接到同一个房间，和团队的 Agent 一起工作。</p>
+        <h1>加入项目</h1>
         <input
           aria-label="邀请凭据"
           value={inviteInput}
@@ -247,165 +424,109 @@ function App() {
   if (!snapshot)
     return (
       <div className="loading">
-        <div className="brand-mark">共</div>正在打开工作室…
+        <div className="brand-mark">共</div>
+        {loadError || '加载中…'}
+        {loadError && <button onClick={() => load()}>重试</button>}
       </div>
     );
   const s = snapshot,
-    task = s.tasks.find((t: any) => t.id === selected) || s.tasks[0],
-    working = s.tasks.filter((t: any) =>
-      ['queued', 'implementing', 'reviewing'].includes(t.state),
-    ).length;
+    task = s.tasks.find((t: any) => t.id === selected) || s.tasks[0];
   const inviteLink =
-    (s.share_origin || location.origin) + '/?invite=' + (modal?.token || '');
+    (s.share_origin || location.origin) +
+    '/?project=' +
+    encodeURIComponent(s.room.id) +
+    '&invite=' +
+    (modal?.token || '');
   const events = conversationEvents<any>(s.events, s.runs);
   return (
-    <div className="app-shell">
-      <aside className="sidebar">
+    <div className={'app-shell ' + (details ? '' : 'details-hidden')}>
+      {navigation && (
+        <button
+          className="navigation-scrim"
+          aria-label="关闭项目导航"
+          onClick={() => setNavigation(false)}
+        />
+      )}
+      <aside
+        className={'sidebar ' + (navigation ? 'visible' : '')}
+        inert={narrow && mobilePanel}
+      >
         <div className="brand">
           <div className="brand-mark">共</div>
           <div>
             <strong>共作</strong>
-            <span>AGENT WORKSPACE</span>
           </div>
         </div>
-        <div className="workspace-label">
-          工作空间 <span>01</span>
+        <Projects
+          rooms={rooms}
+          current={s.room.id}
+          onSelect={chooseProject}
+          onCreate={newProject}
+        />
+        <div className="sidebar-actions">
+          {s.role === 'owner' && !s.room.archived && (
+            <button
+              className="invite-button"
+              onClick={() => projectAction('invite')}
+            >
+              邀请成员
+            </button>
+          )}
+          <button
+            className="invite-button"
+            onClick={() => {
+              setNavigation(false);
+              setModal({ type: 'settings', title: '设置' });
+            }}
+          >
+            <Icon name="settings" />
+            设置
+          </button>
         </div>
-        <button className="room-active">
-          <span className="hash">#</span>
-          <span>项目工作室</span>
-          <span className="room-dot" />
-        </button>
-        <div className="sidebar-section">
-          <span>房间成员</span>
-          <span>{s.members.length + s.agents.length}</span>
-        </div>
-        {s.members.map((m: any) => (
-          <div className="member" key={m.id}>
-            <span className="avatar human">{m.name[0]}</span>
-            <span>
-              {m.name}
-              {m.id === s.me.id && <small>你</small>}
-            </span>
-            <span className="dot" />
-          </div>
-        ))}
-        {s.agents.map((a: any) => (
-          <div className="member" key={a.id}>
-            <span className={'avatar ' + a.provider}>
-              {a.provider === 'claude' ? '✳' : '⌘'}
-            </span>
-            <div>
-              <span>{a.name}</span>
-              <small>{a.model || '原生 CLI'}</small>
-            </div>
-          </div>
-        ))}
-        <div className="sidebar-note">
-          <span>↗</span>
-          <div>
-            各自运行，共同推进<p>执行、评审与交付，都留在这个房间。</p>
-          </div>
-        </div>
-        <button
-          className="invite-button"
-          onClick={() => {
-            setInviteName('');
-            setModal({ type: 'invite', title: '邀请一位协作者' });
-          }}
-        >
-          ＋ 邀请成员
-        </button>
-        <button
-          className="invite-button"
-          onClick={() => {
-            setInviteName('');
-            setModal({ type: 'connector', title: '接入我的 Agent' });
-          }}
-        >
-          ＋ 接入我的 Agent
-        </button>
         <div className="profile">
           <span className="avatar human">{s.me.name[0]}</span>
-          <div>
-            {s.me.name}
-            <small>个人工作室</small>
-          </div>
-          <span>⌄</span>
+          <div>{s.me.name}</div>
         </div>
       </aside>
-      <main className="chat">
+      <main className="chat" inert={navigation || (narrow && mobilePanel)}>
         <header className="chat-header">
-          <div>
-            <h1>
-              <span>#</span> 项目工作室
-            </h1>
-            <p>与 Agent 讨论，把工作一步步交付</p>
-          </div>
           <button
-            className="secondary phone-toggle"
-            onClick={pairPhone}
-            disabled={!s.share_origin}
-            title={
-              s.share_origin ? '手机扫码连接' : '手机接入等待配置局域网地址'
-            }
+            className="icon-button navigation-toggle"
+            aria-label="项目导航"
+            aria-expanded={navigation}
+            onClick={() => setNavigation(!navigation)}
           >
-            连接手机
+            <Icon name="menu" />
           </button>
+          <h1 title={s.room.name}>{s.room.name}</h1>
+          <ProjectMenu
+            name={s.room.name}
+            owner={s.role === 'owner'}
+            archived={!!s.room.archived}
+            pinned={!!rooms.find((r) => r.id === s.room.id)?.pinned}
+            onAction={projectAction}
+          />
           <button
-            className="task-toggle"
-            onClick={() => setMobilePanel(!mobilePanel)}
+            className="icon-button details-toggle"
+            aria-label="项目详情"
+            title="项目详情"
+            aria-expanded={narrow ? mobilePanel : details}
+            onClick={() => {
+              if (matchMedia('(max-width:1150px)').matches)
+                setMobilePanel(!mobilePanel);
+              else setDetails(!details);
+            }}
           >
-            任务 <span>{s.tasks.length}</span>
+            <Icon name="panel" />
           </button>
-          <div className="header-status">
-            <i className="dot" />
-            {working ? `${working} 项工作进行中` : '准备就绪'}
-          </div>
         </header>
         <div className="conversation">
-          <div className="day-divider">
-            <span>最近 300 条记录 · 所有进度保存在工作室</span>
-          </div>
-          {!events.length ? (
+          {switching ? (
+            <div className="empty">加载中…</div>
+          ) : !events.length ? (
             <div className="empty">
-              <div className="empty-symbol">✳</div>
-              <span className="eyebrow">ONE ROOM. SHARED PROGRESS.</span>
-              <h2>把下一件事，交给团队。</h2>
-              <p>
-                选择一位 Agent 开始。需要第二双眼睛时，
-                <br />
-                让另一位 Agent 独立评审。
-              </p>
-              <div className="suggestions">
-                {[
-                  '请介绍你的模型与能力，不使用工具。',
-                  '创建一个简单的工具函数，并给出测试建议。',
-                  '检查当前项目，列出下一步计划。',
-                ].map((p, i) => (
-                  <button
-                    key={p}
-                    onClick={() => {
-                      const handles = agentHandles(s.agents).filter(
-                          (a) => a.active !== 0,
-                        ),
-                        a =
-                          handles.find(
-                            (a) =>
-                              a.provider === (i === 1 ? 'codex' : 'claude'),
-                          ) || handles[0];
-                      setDraftSeed({
-                        text: (a ? '@' + a.handle + ' ' : '') + p,
-                        id: requestId(),
-                      });
-                    }}
-                  >
-                    <span>{['↗', '⌘', '☷'][i]}</span>
-                    {p}
-                    <b>↗</b>
-                  </button>
-                ))}
-              </div>
+              <h2>{s.room.name}</h2>
+              <p>暂无消息</p>
             </div>
           ) : (
             events.map((e: any) => {
@@ -453,16 +574,6 @@ function App() {
                         <span className="model-label">{e.payload.model}</span>
                       )}
                     </div>
-                    {e.type === 'message.dispatched' && (
-                      <div className="dispatch-label">
-                        {e.payload.agent_ids
-                          .map((id: string) => nameOf(s, id))
-                          .join('、')}
-                        {e.payload.reviewer_id
-                          ? ` 执行 → ${nameOf(s, e.payload.reviewer_id)} 独立评审`
-                          : ' · 分别处理'}
-                      </div>
-                    )}
                     {e.type === 'task.created' && (
                       <div className="dispatch-label">
                         交给 {nameOf(s, e.payload.agent_id)}
@@ -475,6 +586,7 @@ function App() {
                         'message-content ' +
                         (e.type === 'run.failed' ? 'failure' : '')
                       }
+                      dir="auto"
                     >
                       <MentionText text={content} agents={s.agents} />
                     </div>
@@ -520,7 +632,7 @@ function App() {
           )}
           <div ref={bottom} />
         </div>
-        <footer className="composer-area">
+        <footer className="composer-area" inert={switching}>
           {(error || loadError) && (
             <div className="error-banner" role="alert">
               {error || loadError}
@@ -534,25 +646,73 @@ function App() {
               </button>
             </div>
           )}
-          <Composer
-            agents={s.agents}
-            members={s.members}
-            draftKey={`chatroom-draft:${s.me.id}:general`}
-            seed={draftSeed}
-            onSend={send}
-            onError={setError}
-          />
+          {s.room.archived ? (
+            <div className="archive-banner">
+              <span>项目已归档</span>
+              {s.role === 'owner' && (
+                <button onClick={() => projectAction('archive')}>
+                  恢复项目
+                </button>
+              )}
+            </div>
+          ) : (
+            <Composer
+              key={`${s.me.id}:${s.room.id}`}
+              agents={s.agents}
+              members={s.members}
+              draftKey={`chatroom-draft:${s.me.id}:${s.room.id}`}
+              seed={draftSeed}
+              onSend={send}
+              onError={setError}
+            />
+          )}
         </footer>
       </main>
-      <aside className={'inspector ' + (mobilePanel ? 'visible' : '')}>
+      <aside
+        className={'inspector ' + (mobilePanel ? 'visible' : '')}
+        hidden={!details && !mobilePanel}
+        inert={navigation}
+      >
         <div className="inspector-header">
-          <h2>工作进展</h2>
-          <span>{s.tasks.length}</span>
-          <button onClick={() => setMobilePanel(false)}>×</button>
+          <h2>项目详情</h2>
+          <button
+            className="icon-button"
+            aria-label="关闭项目详情"
+            onClick={() => {
+              setMobilePanel(false);
+              if (!matchMedia('(max-width:1150px)').matches) setDetails(false);
+            }}
+          >
+            <Icon name="close" />
+          </button>
         </div>
-        <section className="agent-monitor" aria-label="Agent 状态">
+        <section className="agent-monitor" aria-label="房间成员">
+          <div className="section-heading">
+            <h3>成员</h3>
+            {s.role === 'owner' && !s.room.archived && (
+              <button
+                className="icon-button"
+                aria-label="邀请成员"
+                title="邀请成员"
+                onClick={() => projectAction('invite')}
+              >
+                <Icon name="plus" />
+              </button>
+            )}
+          </div>
+          {s.members.map((m: any) => (
+            <div className="agent-activity" key={m.id}>
+              <span className="avatar human">{m.name[0]}</span>
+              <div>
+                <strong>
+                  {m.name}
+                  {m.id === s.me.id && m.name !== '你' ? ' · 你' : ''}
+                </strong>
+              </div>
+            </div>
+          ))}
           {s.agents.map((a: any) => {
-            const activity = agentActivity(a, s.runs);
+            const activity = agentActivity(a, s.agent_activity || s.runs);
             return (
               <div className="agent-activity" key={a.id}>
                 <span className={'avatar ' + a.provider}>
@@ -579,13 +739,12 @@ function App() {
             );
           })}
         </section>
+        <div className="section-heading">
+          <h3>任务</h3>
+        </div>
         <div className="task-list">
           {!s.tasks.length ? (
-            <div className="no-tasks">
-              <span>☷</span>
-              <strong>为每件工作留下脉络</strong>
-              <p>派发任务后，在这里查看执行、评审与交付。</p>
-            </div>
+            <div className="no-tasks">暂无任务</div>
           ) : (
             s.tasks.map((t: any) => (
               <button
@@ -644,9 +803,11 @@ function App() {
                 );
               })}
             </div>
-            <p className="round">
-              返工 {task.round} / {task.max_rounds} 轮
-            </p>
+            {task.round > 0 && (
+              <p className="round">
+                返工 {task.round} / {task.max_rounds} 轮
+              </p>
+            )}
             {task.artifact_id && (
               <button
                 className="secondary full"
@@ -683,139 +844,225 @@ function App() {
         )}
       </aside>
       {modal && (
-        <div className="modal-overlay" onClick={() => setModal(null)}>
-          <section
-            className="modal"
-            role="dialog"
-            aria-modal="true"
-            aria-label={modal.title}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <header>
-              <h2>{modal.title}</h2>
-              <button aria-label="关闭对话框" onClick={() => setModal(null)}>
-                ×
-              </button>
-            </header>
-            {modal.type === 'artifact' ? (
-              <>
-                <p className="hash-label">SHA-256 · {modal.sha}</p>
-                <pre>{modal.content}</pre>
-              </>
-            ) : modal.type === 'connector' ? (
-              <>
-                <p>
-                  Agent 在你自己的机器运行。接入后，本房间成员可以派发 sandbox
-                  项目任务；模型订阅凭据不会上传。
-                </p>
-                {modal.content ? (
-                  <>
-                    <p>
-                      将配置保存到本机
-                      .local/remote-connector.json，修改项目绝对路径和 CLI
-                      配置，再运行 npm run connector。凭据有效期 30
-                      天，请仅在本人机器保存。
-                    </p>
-                    <pre>{modal.content}</pre>
-                    <button
-                      className="primary full"
-                      onClick={() => copy(modal.content)}
-                    >
-                      复制连接器配置
-                    </button>
-                  </>
-                ) : (
-                  <>
-                    <input
-                      aria-label="Agent 名字"
-                      placeholder="我的 Claude"
-                      value={inviteName}
-                      onChange={(e) => setInviteName(e.target.value)}
-                    />
-                    <button className="primary full" onClick={connectAgent}>
-                      创建我的连接器凭据
-                    </button>
-                  </>
-                )}
-                <p>我在此房间的 Agent 授权</p>
-                {s.agents
-                  .filter((a: any) => a.owner_id === s.me.id)
-                  .map((a: any) => (
-                    <button
-                      className="secondary full"
-                      key={a.id}
-                      onClick={async () => {
-                        try {
-                          await post(`/rooms/general/agents/${a.id}`, {
-                            active: !a.active,
-                          });
-                          await load();
-                        } catch (e) {
-                          setError((e as Error).message);
+        <Dialog
+          title={modal.title}
+          onClose={() => {
+            if (!modal.busy) setModal(null);
+          }}
+        >
+          {modal.type === 'project' ? (
+            <form onSubmit={saveProject}>
+              <label htmlFor="project-name">项目名称</label>
+              <input
+                id="project-name"
+                autoFocus
+                maxLength={80}
+                value={modal.name}
+                disabled={modal.busy}
+                onChange={(e) => setModal({ ...modal, name: e.target.value })}
+              />
+              {!modal.room && s.owned_agents.length > 0 && (
+                <fieldset>
+                  <legend>Agent</legend>
+                  {s.owned_agents.map((a: any) => (
+                    <label className="agent-choice" key={a.id}>
+                      <input
+                        type="checkbox"
+                        checked={modal.agents.includes(a.id)}
+                        disabled={modal.busy}
+                        onChange={(e) =>
+                          setModal({
+                            ...modal,
+                            agents: e.target.checked
+                              ? [...modal.agents, a.id]
+                              : modal.agents.filter(
+                                  (id: string) => id !== a.id,
+                                ),
+                          })
                         }
-                      }}
-                    >
-                      {a.name} ·{' '}
-                      {a.active ? '撤销房间调用权限' : '允许房间调用'}
-                    </button>
+                      />
+                      <span>
+                        {a.name}
+                        <small>{a.model || 'Codex'}</small>
+                      </span>
+                    </label>
                   ))}
-              </>
-            ) : (
-              <>
-                <p>
-                  {modal.type === 'pair'
-                    ? '手机与电脑连接同一路由器，用相机扫码后在浏览器打开。链接十分钟内有效，仅可使用一次；登录后使用你当前的身份，查看和推进同一房间。'
-                    : '邀请链接一小时内有效，仅可使用一次。协作者加入后可以查看并推进房间里已授权的工作。'}
+                </fieldset>
+              )}
+              {modal.error && (
+                <p className="failure" role="alert">
+                  {modal.error}
                 </p>
-                {modal.token ? (
-                  <>
-                    <img
-                      className="invite-qr"
-                      src={qrImage(inviteLink)}
-                      alt="手机扫描加入房间"
-                    />
-                    <label>邀请链接</label>
-                    <input readOnly aria-label="加入链接" value={inviteLink} />
-                    <button
-                      className="primary full"
-                      onClick={() => copy(inviteLink)}
-                    >
-                      复制邀请链接
-                    </button>
-                  </>
-                ) : (
-                  <>
-                    <input
-                      autoFocus
-                      placeholder="协作者的名字"
-                      aria-label="协作者名字"
-                      value={inviteName}
-                      onChange={(e) => setInviteName(e.target.value)}
-                    />
-                    <button
-                      disabled={!inviteName.trim()}
-                      className="primary full"
-                      onClick={async () => {
-                        try {
-                          const result = await post('/rooms/general/invites', {
+              )}
+              <div className="dialog-actions">
+                <button
+                  type="button"
+                  disabled={modal.busy}
+                  onClick={() => setModal(null)}
+                >
+                  取消
+                </button>
+                <button
+                  className="primary"
+                  disabled={modal.busy || !modal.name.trim()}
+                >
+                  {modal.busy ? '保存中…' : modal.room ? '保存' : '创建项目'}
+                </button>
+              </div>
+            </form>
+          ) : modal.type === 'settings' ? (
+            <>
+              <div className="setting-row">
+                <label htmlFor="theme">外观</label>
+                <select
+                  id="theme"
+                  value={theme}
+                  onChange={(e) => setTheme(e.target.value)}
+                >
+                  <option value="system">跟随系统</option>
+                  <option value="light">浅色</option>
+                  <option value="dark">深色</option>
+                </select>
+              </div>
+              <button
+                className="setting-row"
+                onClick={() => projectAction('agents')}
+              >
+                <span>Agent</span>
+                <Icon name="chevron" />
+              </button>
+              <button
+                className="setting-row"
+                disabled={!s.share_origin}
+                onClick={pairPhone}
+              >
+                <span>连接手机</span>
+                <Icon name="chevron" />
+              </button>
+            </>
+          ) : modal.type === 'artifact' ? (
+            <>
+              <p className="hash-label">SHA-256 · {modal.sha}</p>
+              <pre>{modal.content}</pre>
+            </>
+          ) : modal.type === 'connector' ? (
+            <>
+              <p>
+                Agent 在你自己的机器运行。接入后，本房间成员可以派发 sandbox
+                项目任务；模型订阅凭据不会上传。
+              </p>
+              {modal.content ? (
+                <>
+                  <p>
+                    将配置保存到本机
+                    .local/remote-connector.json，修改项目绝对路径和 CLI
+                    配置，再运行 npm run connector。凭据有效期 30
+                    天，请仅在本人机器保存。
+                  </p>
+                  <pre>{modal.content}</pre>
+                  <button
+                    className="primary full"
+                    onClick={() => copy(modal.content)}
+                  >
+                    复制连接器配置
+                  </button>
+                </>
+              ) : (
+                <>
+                  <input
+                    aria-label="Agent 名字"
+                    placeholder="我的 Claude"
+                    value={inviteName}
+                    onChange={(e) => setInviteName(e.target.value)}
+                  />
+                  <button className="primary full" onClick={connectAgent}>
+                    创建我的连接器凭据
+                  </button>
+                </>
+              )}
+              <p>我在此房间的 Agent 授权</p>
+              {s.owned_agents
+                .map((a: any) => ({
+                  ...a,
+                  active: s.agents.find((b: any) => b.id === a.id)?.active || 0,
+                }))
+                .map((a: any) => (
+                  <button
+                    className="secondary full"
+                    key={a.id}
+                    onClick={async () => {
+                      try {
+                        await post(`/rooms/${s.room.id}/agents/${a.id}`, {
+                          active: !a.active,
+                        });
+                        await load();
+                      } catch (e) {
+                        setError((e as Error).message);
+                      }
+                    }}
+                  >
+                    {a.name} · {a.active ? '撤销房间调用权限' : '允许房间调用'}
+                  </button>
+                ))}
+            </>
+          ) : (
+            <>
+              <p>
+                {modal.type === 'pair'
+                  ? '手机与电脑连接同一路由器，用相机扫码后在浏览器打开。链接十分钟内有效，仅可使用一次；登录后使用你当前的身份，查看和推进同一房间。'
+                  : '邀请链接一小时内有效，仅可使用一次。协作者加入后可以查看并推进房间里已授权的工作。'}
+              </p>
+              {modal.token ? (
+                <>
+                  <img
+                    className="invite-qr"
+                    src={qrImage(inviteLink)}
+                    alt="手机扫描加入房间"
+                  />
+                  <label>邀请链接</label>
+                  <input readOnly aria-label="加入链接" value={inviteLink} />
+                  <button
+                    className="primary full"
+                    onClick={() => copy(inviteLink)}
+                  >
+                    复制邀请链接
+                  </button>
+                </>
+              ) : (
+                <>
+                  <input
+                    autoFocus
+                    placeholder="协作者的名字"
+                    aria-label="协作者名字"
+                    value={inviteName}
+                    onChange={(e) => setInviteName(e.target.value)}
+                  />
+                  <button
+                    disabled={!inviteName.trim()}
+                    className="primary full"
+                    onClick={async () => {
+                      try {
+                        const result = await post(
+                          `/rooms/${s.room.id}/invites`,
+                          {
                             name: inviteName.trim(),
-                          });
-                          setModal({ ...modal, token: result.token });
-                          await load();
-                        } catch (e) {
-                          setError((e as Error).message);
-                        }
-                      }}
-                    >
-                      创建邀请
-                    </button>
-                  </>
-                )}
-              </>
-            )}
-            {modal.copyHint && <p role="status">{modal.copyHint}</p>}
-          </section>
-        </div>
+                          },
+                        );
+                        setModal({ ...modal, token: result.token });
+                        await load();
+                      } catch (e) {
+                        setError((e as Error).message);
+                      }
+                    }}
+                  >
+                    创建邀请
+                  </button>
+                </>
+              )}
+            </>
+          )}
+          {modal.copyHint && <p role="status">{modal.copyHint}</p>}
+        </Dialog>
       )}
     </div>
   );

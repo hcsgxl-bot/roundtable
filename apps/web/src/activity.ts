@@ -12,9 +12,14 @@ export function conversationEvents<T extends Event>(events: T[], runs: Run[]) {
       starts.set(e.run_id, e.seq);
   return events.filter((e) => {
     if (
-      ['task.updated', 'agent.grant', 'member.joined', 'run.progress'].includes(
-        e.type,
-      )
+      [
+        'task.updated',
+        'agent.grant',
+        'member.joined',
+        'run.progress',
+        'room.created',
+        'room.updated',
+      ].includes(e.type)
     )
       return false;
     return e.type !== 'run.started' || starts.get(e.run_id) === e.seq;

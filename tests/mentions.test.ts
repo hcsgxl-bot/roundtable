@@ -177,8 +177,18 @@ test('提及接力沿用固定产物评审，不把评审者作为第二个执�
 });
 test('普通消息不触发 Agent，新阶段包含同房间已有回复以理解追问', (t) => {
   const s = fixture(t);
-  s.exec('INSERT INTO rooms VALUES(?,?,?)', 'private', '其他房间', '');
-  s.exec('INSERT INTO room_members VALUES(?,?,?)', 'private', 'owner', 'owner');
+  s.exec(
+    'INSERT INTO rooms(id,name,description) VALUES(?,?,?)',
+    'private',
+    '其他房间',
+    '',
+  );
+  s.exec(
+    'INSERT INTO room_members(room_id,user_id,role) VALUES(?,?,?)',
+    'private',
+    'owner',
+    'owner',
+  );
   s.message('owner', 'private', 'OTHER_ROOM_ONLY', 'private');
   assert.equal(
     s.dispatch('owner', 'general', '先讨论方案', 'sandbox', 'chat').task_ids

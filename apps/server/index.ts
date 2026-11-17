@@ -9,6 +9,7 @@ import { Store } from './store.ts';
 import { AppError } from '../../packages/contracts/index.ts';
 import type { AgentConfig } from '../../packages/contracts/index.ts';
 import { Worker } from '../../packages/connector/worker.ts';
+import { initializeProject, managedProjectPath } from './projects.ts';
 
 export async function buildServer(
   options: {
@@ -144,12 +145,60 @@ export async function buildServer(
     };
   });
   app.get('/api/rooms', async (req) => {
-    const u = user(req);
-    return store.all(
-      'SELECT r.* FROM rooms r JOIN room_members m ON m.room_id=r.id WHERE m.user_id=?',
-      u,
-    );
+    return store.rooms(user(req));
   });
+  app.post(
+    '/api/rooms',
+    {
+      schema: bodySchema(
+        {
+          name: { type: 'string', minLength: 1, maxLength: 80 },
+          agent_ids: {
+            type: 'array',
+            items: str,
+            maxItems: 30,
+            uniqueItems: true,
+          },
+          key: str,
+        },
+        ['name', 'key'],
+      ),
+    },
+    async (req) => {
+      const b = req.body as any,
+        room = store.createRoom(user(req), b.name, b.agent_ids || [], b.key);
+      if (worker) provisionProject(room.project_key);
+      return room;
+    },
+  );
+  app.patch(
+    '/api/rooms/:room',
+    {
+      schema: bodySchema(
+        {
+          name: { type: 'string', minLength: 1, maxLength: 80 },
+          archived: { type: 'boolean' },
+        },
+        [],
+      ),
+    },
+    async (req) =>
+      store.updateRoom(user(req), (req.params as any).room, req.body as any),
+  );
+  app.post(
+    '/api/rooms/:room/preferences',
+    {
+      schema: bodySchema({ pinned: { type: 'boolean' } }, ['pinned']),
+    },
+    async (req) => {
+      store.pinRoom(
+        user(req),
+        (req.params as any).room,
+        (req.body as any).pinned,
+      );
+      return { ok: true };
+    },
+  );
   app.get('/api/rooms/:room', async (req) => ({
     ...store.snapshot(user(req), (req.params as any).room),
     share_origin: shareOrigin,
@@ -205,7 +254,7 @@ export async function buildServer(
         user(req),
         (req.params as any).room,
         body.text,
-        body.project_key || 'sandbox',
+        body.project_key,
         body.key,
       );
     },
@@ -435,6 +484,12 @@ export async function buildServer(
     );
   }
   let worker: Worker | undefined;
+  function provisionProject(key: string) {
+    const path = managedProjectPath(dataDir, key);
+    initializeProject(path);
+    if (worker) worker.projects[key] = path;
+    return path;
+  }
   if (options.autoRun !== false) {
     const configPath = join(dataDir, 'config.json');
     let config: any;
@@ -470,7 +525,10 @@ export async function buildServer(
       });
     }
     const profiles = options.profiles || config.profiles,
-      projects = options.projects || config.projects;
+      projects = { ...(options.projects || config.projects) };
+    for (const room of store.rooms('owner'))
+      if (room.project_key.startsWith('project-') && room.role === 'owner')
+        projects[room.project_key] = provisionProject(room.project_key);
     for (const path of Object.values(projects) as string[])
       mkdirSync(path, { recursive: true });
     const sandbox = projects.sandbox;
