@@ -500,10 +500,10 @@ export async function buildServer(
       config = {
         profiles: [
           {
-            id: 'claude-glm53',
+            id: 'claude',
             name: 'Claude Code',
             provider: 'claude',
-            model: 'glm-5.3',
+            model: '',
             platform: process.platform === 'win32' ? 'wsl' : 'native',
             binary: root + 'claude',
             distribution: 'Ubuntu-22.04',

@@ -1,0 +1,11 @@
+Agent Chatroom
+Copyright 2026 Agent Chatroom contributors
+
+Licensed under the Apache License, Version 2.0. See LICENSE.
+
+OpenAgents and OpenMausBot informed architecture and interaction research;
+they are independent projects, not runtime dependencies or endorsements.
+This repository does not redistribute their product source code.
+
+Third-party package notices are documented in THIRD_PARTY_NOTICES.md.
+Frontend distributions must include THIRD_PARTY_LICENSES.txt.

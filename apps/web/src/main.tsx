@@ -291,7 +291,7 @@ function App() {
             id: 'claude-' + requestId(),
             name: inviteName.trim() || '我的 Claude',
             provider: 'claude',
-            model: 'glm-5.3',
+            model: '',
             platform: 'native',
             binary: 'claude',
           },

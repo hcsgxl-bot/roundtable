@@ -23,11 +23,13 @@ const local = JSON.parse(
   ),
 );
 const profile = local.profiles.find(
-  (p: any) => p.provider === 'claude' && p.model === 'glm-5.3',
+  (p: any) =>
+    p.provider === 'claude' &&
+    (!process.env.LIVE_CHECK_AGENT || p.id === process.env.LIVE_CHECK_AGENT),
 );
 assert.ok(
   profile,
-  '请先在 .local/config.json 配置 glm-5.3 Claude Code profile',
+  '请先配置已登录的 Claude Code profile；LIVE_CHECK_AGENT 可指定其 ID',
 );
 const { app, store } = await buildServer({
   dataDir: join(dir, 'server'),
@@ -39,7 +41,7 @@ let worker: Awaited<ReturnType<typeof startConnector>> | undefined,
 const configFile = join(dir, 'remote-connector.json');
 let report: any = {
   started_at: new Date().toISOString(),
-  scenario: 'independent-member-http-connector-native-claude-glm53',
+  scenario: 'independent-member-http-connector-native-claude',
 };
 try {
   const url = await app.listen({ host: '127.0.0.1', port: 0 });
@@ -80,7 +82,7 @@ try {
       url,
       token: c.token,
       room: 'general',
-      profiles: [{ ...profile, id: agentId, name: '成员的 Claude GLM-5.3' }],
+      profiles: [{ ...profile, id: agentId, name: '成员的 Claude Code' }],
       projects: { sandbox: project },
     }),
     { mode: 0o600 },
@@ -120,7 +122,9 @@ try {
     'SELECT id,connector_id,session_id,actual_model,state FROM runs WHERE task_id=?',
     taskId,
   );
-  assert.equal(run.actual_model, 'glm-5.3');
+  assert.ok(run.actual_model, 'CLI 必须报告实际模型');
+  if (process.env.LIVE_CHECK_MODEL)
+    assert.equal(run.actual_model, process.env.LIVE_CHECK_MODEL);
   assert.equal(run.connector_id, c.id);
   assert.ok(run.session_id);
   const artifact = store.artifact(
@@ -141,7 +145,7 @@ try {
     final_state: 'done',
   };
   console.log(
-    'PASS: independent member → HTTP Connector → native Claude Code glm-5.3 → real file → immutable artifact → acceptance',
+    'PASS: independent member → HTTP Connector → native Claude Code → real file → immutable artifact → acceptance',
   );
 } catch (error) {
   report = { ...report, passed: false, error: (error as Error).message };

@@ -1,5 +1,9 @@
 # 共作 · Agent Chatroom
 
+本地优先的项目协作房间，供人和原生编码 Agent 共同推进任务。当前为 0.1.0 alpha 发布准备版本。
+
+[文档](docs/README.md) · [贡献](CONTRIBUTING.md) · [安全](SECURITY.md) · [许可证](LICENSE)
+
 一个轻量、自部署的项目聊天室。成员可以选择 `@Codex` 执行任务，完成后由 Claude Code 独立评审；评审要求修改时自动交回执行者，最多返工两轮，最后由人确认交付。
 
 React + Fastify + SQLite，一个 Node 服务。无需 PostgreSQL、Redis、Docker 或外部聊天软件。Agent 使用本机已有的原生 CLI 和登录配置，Chatroom 不代管模型订阅凭据。
@@ -26,10 +30,10 @@ npm start
 {
   "profiles": [
     {
-      "id": "claude-glm53",
+      "id": "claude",
       "name": "Claude Code",
       "provider": "claude",
-      "model": "glm-5.3",
+      "model": "",
       "platform": "wsl",
       "distribution": "Ubuntu-22.04",
       "binary": "~/.local/bin/claude"
@@ -48,7 +52,7 @@ npm start
 }
 ```
 
-Linux 改用 `"platform": "native"` 和 CLI 的绝对路径或 PATH 名称。GLM profile 要求你已经在 Claude Code 中配置可访问 GLM-5.3 的服务；仅写模型名不会产生订阅或授权。Chatroom 为每次调用传入 `--model glm-5.3`，不覆盖全局模型设置。
+Linux 改用 `"platform": "native"` 和 CLI 的绝对路径或 PATH 名称。`model` 留空时使用 CLI 已配置的默认模型；也可显式填写已获授权的模型。Claude Code 可沿用所有者已配置的兼容 API 服务；仅填模型名不会产生订阅或访问权限。既有配置不会因更新默认值而被覆盖。
 
 WSL 非交互进程若缺少 Node，桥接程序会使用 `~/.nvm/versions/node/` 中已安装的最高版本；不安装软件，不修改 shell 配置。单个 CLI 执行上限为 10 分钟。
 
@@ -96,14 +100,13 @@ Connector 向服务端注册 Agent，主动领取任务，执行本机项目白�
 
 ```sh
 npm run dev       # Vite 5173，/api 转发到 4317；另开终端 npm run server
-npm test
-npm run typecheck
-npm run build
+npm run setup:local  # 可选，仅设置个人文档的本地 Git 排除
+npm run check
 ```
 
 测试使用临时 SQLite 文件和可控 Connector，覆盖状态推进、有限返工、身份隔离、撤销授权、回调幂等、停止、lease 恢复、持久补交和真实 HTTP Connector 协议。原生 CLI 的实际模型可用性需要在部署机器另做真实任务验证。
 
-`npm run test:live` 是显式启用的真实 GLM-5.3 测试，会使用已有 Claude Code 账号产生模型用量。先配置本机 `.local/config.json`，再运行；脚本在独立临时工作区创建另一成员身份，经 HTTP Connector 调用原生 CLI 实际写文件，核对模型、会话、文件、产物哈希和确认状态。结果默认保存在 `.local/live-check/`，测试后撤销所创建的 Connector 凭据，不改全局 Claude 设置。此测试在同一机器验证跨成员协议，不替代另一台实体机器或真实手机的验收。
+`npm run test:live` 是显式启用的真实 Claude Code 测试，会使用已有账号产生模型用量。默认选择第一个 Claude profile，`LIVE_CHECK_AGENT` 可指定 ID；`LIVE_CHECK_MODEL` 可指定期望的实际模型并校验。先配置本机 `.local/config.json`，再运行；脚本在独立临时工作区创建另一成员身份，经 HTTP Connector 调用原生 CLI 实际写文件，核对模型、会话、文件、产物哈希和确认状态。结果默认保存在 `.local/live-check/`，测试后撤销所创建的 Connector 凭据，不改全局 Claude 设置。此测试在同一机器验证跨成员协议，不替代另一台实体机器或真实手机的验收。
 
 ## 当前范围
 
@@ -112,3 +115,5 @@ npm run build
 尚未提供 OAuth/组织权限、Agent 订阅池、任意 Agent 协商、dsh/Antigravity adapter、每任务独立 worktree、合并冲突处理或审计级沙箱。Connector 每次串行执行一个阶段；请勿让多个 Connector 同时写同一工作目录。CLI 的文件权限与沙箱仍由其自身和操作系统决定，提示词限制不等于文件系统隔离。
 
 本仓库为重新实现的最小核心；架构研究参考 OpenAgents 的公开设计，没有复制其产品源码。上游项目不作为运行依赖，项目不继承上游的功能或稳定性承诺。第三方依赖许可证见各包。
+
+代码以 Apache-2.0 准备开源；上游复用条件、独立实现关系和发布范围见 [开源说明](docs/OPEN_SOURCE.md)。当前最接近的替代产品与取舍见 [竞品研究](docs/COMPETITORS.md)。
