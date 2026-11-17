@@ -31,6 +31,8 @@ export type RunRequest = {
   project_key: string;
   artifact_id?: string;
   result?: string;
+  context?: { actor: string; text: string }[];
+  agent_handle?: string;
 };
 export type RunResult = {
   text: string;

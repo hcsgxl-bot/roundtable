@@ -513,34 +513,112 @@ p {
   align-items: center;
   gap: 8px;
 }
-.segmented {
-  display: flex;
-  gap: 3px;
-  background: #f4f6f4;
-  padding: 3px;
-  border-radius: 5px;
+.composer-label {
+  color: #5c7464;
+  font-size: 12px;
 }
-.segmented button {
+.composer-shortcut {
   font-size: 10px;
-  color: #95a098;
-  padding: 5px 9px;
-  border-radius: 3px;
+  color: #9caaa0;
 }
-.segmented .active {
+.mention-anchor {
+  position: relative;
+}
+.mention-menu {
+  position: absolute;
+  z-index: 12;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 8px);
+  max-height: 280px;
+  overflow: auto;
   background: #fff;
-  color: #55745e;
-  box-shadow: 0 1px 3px #153b2812;
+  border: 1px solid #dce7df;
+  border-radius: 10px;
+  padding: 5px;
+  box-shadow: 0 12px 35px #1f3f2924;
 }
-.agent-picker {
-  font-size: 11px;
-  color: #5d7e67;
+.mention-menu button {
+  width: 100%;
   display: flex;
   align-items: center;
-  gap: 3px;
+  gap: 10px;
+  text-align: left;
+  padding: 9px;
+  border-radius: 6px;
 }
-.agent-picker select {
-  max-width: 170px;
+.mention-menu button.active,
+.mention-menu button:hover {
+  background: #edf4ef;
+}
+.mention-menu strong {
+  font-size: 12px;
+  color: #416a50;
+  display: block;
+}
+.mention-menu button > span:nth-child(2) {
+  min-width: 0;
+  flex: 1;
+}
+.mention-menu strong,
+.mention-menu small {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mention-menu small {
+  display: block;
   font-size: 10px;
+  color: #94a296;
+  margin-top: 2px;
+}
+.mention-menu .avatar {
+  width: 30px;
+  height: 30px;
+  flex-shrink: 0;
+}
+.mention-return {
+  margin-left: auto;
+  font-size: 14px;
+  color: #9fb3a4;
+}
+.dispatch-preview {
+  font-size: 11px;
+  color: #698372;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  margin: 2px 0 9px;
+}
+.dispatch-preview.invalid {
+  color: #b35642;
+}
+.mention-add {
+  color: #587860;
+  font-size: 16px;
+  padding: 5px 0;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.mention-add span {
+  font-size: 11px;
+}
+.mention-help {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 5px;
+  font-size: 9px;
+  color: #a0ada4;
+  border-top: 1px solid #eef2ef;
+  padding-top: 9px;
+  margin-top: 8px;
+}
+.message-mention {
+  color: #426e54;
+  background: #edf4ef;
+  border-radius: 3px;
+  padding: 0 3px;
 }
 .composer textarea {
   width: 100%;
@@ -549,24 +627,12 @@ p {
   min-height: 75px;
   padding: 16px 2px 5px;
   background: transparent;
-  font-size: 12px;
+  font-size: 14px;
   line-height: 1.8;
   outline: none;
 }
 .composer textarea::placeholder {
   color: #adb6af;
-}
-.reviewer-picker {
-  font-size: 10px;
-  color: #91a093;
-  display: flex;
-  align-items: center;
-  gap: 5px;
-}
-.reviewer-picker select {
-  font-size: 10px;
-  max-width: 190px;
-  color: #7c9281;
 }
 .send-button {
   background: #426e54;
@@ -997,8 +1063,9 @@ p {
   .suggestions {
     max-width: 310px;
   }
-  .agent-picker select {
-    max-width: 135px;
+  .composer textarea {
+    font-size: 16px;
+    min-height: 90px;
   }
   .composer-hint {
     font-size: 8px;
@@ -1011,10 +1078,6 @@ p {
   }
   .model-label {
     font-size: 8px;
-  }
-  .segmented button {
-    font-size: 9px;
-    padding: 5px 7px;
   }
 }
 .phone-toggle {

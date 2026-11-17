@@ -3,6 +3,8 @@ import { createRoot } from 'react-dom/client';
 import './style.css';
 import { requestId, copyText } from './browser.ts';
 import qrcode from 'qrcode-generator';
+import { Composer, MentionText } from './Composer.tsx';
+import { agentHandles } from '../../../packages/contracts/mentions.ts';
 
 function qrImage(url: string) {
   const code = qrcode(0, 'M');
@@ -40,40 +42,33 @@ const post = (path: string, body: any) =>
 function App() {
   const [snapshot, setSnapshot] = useState<any>(null),
     [error, setError] = useState(''),
+    [loadError, setLoadError] = useState(''),
     [login, setLogin] = useState(false),
     [inviteInput, setInviteInput] = useState('');
-  const [prompt, setPrompt] = useState(''),
-    [agent, setAgent] = useState('claude-glm53'),
-    [reviewer, setReviewer] = useState(''),
-    [mode, setMode] = useState('task'),
-    [sending, setSending] = useState(false);
+  const [draftSeed, setDraftSeed] = useState<{
+    text: string;
+    id: string;
+  } | null>(null);
   const [selected, setSelected] = useState(''),
     [modal, setModal] = useState<any>(null),
     [inviteName, setInviteName] = useState(''),
     [mobilePanel, setMobilePanel] = useState(false);
   const bottom = useRef<HTMLDivElement>(null),
-    input = useRef<HTMLTextAreaElement>(null),
-    refreshTimer = useRef<any>(null),
-    loaded = useRef(false);
+    refreshTimer = useRef<any>(null);
   async function load() {
     try {
       const data = await api('/rooms/general');
       setSnapshot(data);
-      setAgent((previous) =>
-        data.agents.some((a: any) => a.active && a.id === previous)
-          ? previous
-          : data.agents.find((a: any) => a.active)?.id || '',
-      );
-      setReviewer((previous) =>
-        data.agents.some((a: any) => a.active && a.id === previous)
-          ? previous
-          : '',
-      );
+      setLoadError('');
       setLogin(false);
       if (data.tasks.length)
         setSelected((previous) => previous || data.tasks[0].id);
     } catch (e) {
-      setError((e as Error).message);
+      setLoadError(
+        (e as Error).message === 'Failed to fetch'
+          ? '暂时无法连接工作室，正在重试…'
+          : (e as Error).message,
+      );
     }
   }
   useEffect(() => {
@@ -90,7 +85,6 @@ function App() {
             await post('/session/local', {});
           }
         }
-        loaded.current = true;
         await load();
       } catch {
         setLogin(true);
@@ -120,33 +114,15 @@ function App() {
   useEffect(() => {
     bottom.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
   }, [snapshot?.events.at(-1)?.seq]);
-  async function send() {
-    if (!prompt.trim() || sending) return;
-    setSending(true);
+  async function send(text: string, key: string) {
     setError('');
-    try {
-      if (mode === 'task') {
-        const result = await post('/tasks', {
-          room_id: 'general',
-          agent_id: agent,
-          ...(reviewer && reviewer !== agent ? { reviewer_id: reviewer } : {}),
-          prompt: prompt.trim(),
-          project_key: 'sandbox',
-          key: requestId(),
-        });
-        setSelected(result.id);
-      } else
-        await post('/rooms/general/messages', {
-          text: prompt.trim(),
-          key: requestId(),
-        });
-      setPrompt('');
-      await load();
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setSending(false);
-    }
+    const result = await post('/rooms/general/dispatches', {
+      text,
+      project_key: 'sandbox',
+      key,
+    });
+    if (result.task_ids[0]) setSelected(result.task_ids[0]);
+    await load();
   }
   async function action(task: any, kind: string) {
     if (
@@ -417,8 +393,18 @@ function App() {
                   <button
                     key={p}
                     onClick={() => {
-                      setPrompt(p);
-                      input.current?.focus();
+                      const handles = agentHandles(s.agents).filter(
+                          (a) => a.active !== 0,
+                        ),
+                        a =
+                          handles.find(
+                            (a) =>
+                              a.provider === (i === 1 ? 'codex' : 'claude'),
+                          ) || handles[0];
+                      setDraftSeed({
+                        text: (a ? '@' + a.handle + ' ' : '') + p,
+                        id: requestId(),
+                      });
                     }}
                   >
                     <span>{['↗', '⌘', '☷'][i]}</span>
@@ -478,6 +464,16 @@ function App() {
                         <span className="model-label">{e.payload.model}</span>
                       )}
                     </div>
+                    {e.type === 'message.dispatched' && (
+                      <div className="dispatch-label">
+                        {e.payload.agent_ids
+                          .map((id: string) => nameOf(s, id))
+                          .join('、')}
+                        {e.payload.reviewer_id
+                          ? ` 执行 → ${nameOf(s, e.payload.reviewer_id)} 独立评审`
+                          : ' · 分别处理'}
+                      </div>
+                    )}
                     {e.type === 'task.created' && (
                       <div className="dispatch-label">
                         交给 {nameOf(s, e.payload.agent_id)}
@@ -491,7 +487,7 @@ function App() {
                         (e.type === 'run.failed' ? 'failure' : '')
                       }
                     >
-                      {content}
+                      <MentionText text={content} agents={s.agents} />
                     </div>
                     {e.payload.artifact_id && (
                       <button
@@ -517,6 +513,18 @@ function App() {
                         查看关联任务 →
                       </button>
                     )}
+                    {e.payload.task_ids?.map((id: string, index: number) => (
+                      <button
+                        className="thread-link"
+                        key={id}
+                        onClick={() => {
+                          setSelected(id);
+                          setMobilePanel(true);
+                        }}
+                      >
+                        {nameOf(s, e.payload.agent_ids[index])} 的任务 →
+                      </button>
+                    ))}
                   </div>
                 </article>
               );
@@ -525,101 +533,30 @@ function App() {
           <div ref={bottom} />
         </div>
         <footer className="composer-area">
-          {error && (
+          {(error || loadError) && (
             <div className="error-banner" role="alert">
-              {error}
-              <button onClick={() => setError('')}>×</button>
-            </div>
-          )}
-          <div className="composer">
-            <div className="composer-top">
-              <div className="segmented">
-                <button
-                  className={mode === 'task' ? 'active' : ''}
-                  onClick={() => setMode('task')}
-                >
-                  派发任务
-                </button>
-                <button
-                  className={mode === 'chat' ? 'active' : ''}
-                  onClick={() => setMode('chat')}
-                >
-                  与成员交流
-                </button>
-              </div>
-              {mode === 'task' && (
-                <label className="agent-picker">
-                  @{' '}
-                  <select
-                    aria-label="执行 Agent"
-                    value={agent}
-                    onChange={(e) => {
-                      setAgent(e.target.value);
-                      if (reviewer === e.target.value) setReviewer('');
-                    }}
-                  >
-                    {s.agents
-                      .filter((a: any) => a.active)
-                      .map((a: any) => (
-                        <option key={a.id} value={a.id}>
-                          {a.name}
-                          {a.model ? ' · ' + a.model : ''}
-                        </option>
-                      ))}
-                  </select>
-                </label>
-              )}
-            </div>
-            <textarea
-              ref={input}
-              aria-label="任务或消息"
-              value={prompt}
-              onChange={(e) => setPrompt(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
-                  e.preventDefault();
-                  send();
-                }
-              }}
-              placeholder={
-                mode === 'task' ? '描述你想推进的工作…' : '在房间里说点什么…'
-              }
-            />
-            <div className="composer-bottom">
-              {mode === 'task' ? (
-                <label className="reviewer-picker">
-                  ◇ 评审{' '}
-                  <select
-                    aria-label="评审 Agent"
-                    value={reviewer}
-                    onChange={(e) => setReviewer(e.target.value)}
-                  >
-                    <option value="">完成后由我确认</option>
-                    {s.agents
-                      .filter((a: any) => a.active && a.id !== agent)
-                      .map((a: any) => (
-                        <option key={a.id} value={a.id}>
-                          {a.name}
-                          {a.model ? ' · ' + a.model : ''}
-                        </option>
-                      ))}
-                  </select>
-                </label>
-              ) : (
-                <span className="hint">消息不会自动启动 Agent</span>
-              )}
+              {error || loadError}
               <button
-                className="send-button"
-                disabled={!prompt.trim() || sending}
-                onClick={send}
+                onClick={() => {
+                  setError('');
+                  setLoadError('');
+                }}
               >
-                {sending ? '发送中' : '发送'} <span>↑</span>
+                ×
               </button>
             </div>
-          </div>
+          )}
+          <Composer
+            agents={s.agents}
+            members={s.members}
+            draftKey={`chatroom-draft:${s.me.id}:general`}
+            seed={draftSeed}
+            onSend={send}
+            onError={setError}
+          />
           <div className="composer-hint">
             <span>工作目录：独立 sandbox</span>
-            <span>Ctrl + Enter 发送</span>
+            <span>@ 提及 · 单人 / 多人 / 接力</span>
           </div>
         </footer>
       </main>

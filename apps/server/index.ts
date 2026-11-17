@@ -195,6 +195,22 @@ export async function buildServer(
     async (req) => ({ id: store.createTask(user(req), req.body) }),
   );
   app.post(
+    '/api/rooms/:room/dispatches',
+    {
+      schema: bodySchema({ text, key: str, project_key: str }, ['text', 'key']),
+    },
+    async (req) => {
+      const body = req.body as any;
+      return store.dispatch(
+        user(req),
+        (req.params as any).room,
+        body.text,
+        body.project_key || 'sandbox',
+        body.key,
+      );
+    },
+  );
+  app.post(
     '/api/tasks/:task/actions',
     {
       schema: bodySchema(

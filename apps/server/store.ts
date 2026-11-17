@@ -4,6 +4,10 @@ import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { AppError } from '../../packages/contracts/index.ts';
 import type { RunResult } from '../../packages/contracts/index.ts';
+import {
+  agentHandles,
+  dispatchPlan,
+} from '../../packages/contracts/mentions.ts';
 
 export const id = () => randomUUID();
 export const hash = (text: string) =>
@@ -321,20 +325,14 @@ export class Store {
           throw new AppError(409, '同一个任务标识不能用于不同内容');
         return old.task_id;
       }
-      const task = id();
-      this.exec(
-        'INSERT INTO tasks(id,room_id,requester_id,agent_id,reviewer_id,prompt,project_key,state,created_at) VALUES(?,?,?,?,?,?,?,?,?)',
-        task,
-        room,
+      const task = this.insertTask(
         user,
+        room,
         agent,
-        reviewer || null,
+        reviewer,
         prompt,
         project_key,
-        'queued',
-        Date.now(),
       );
-      this.enqueue(task, agent, 'execute', 0, prompt);
       this.emit(
         room,
         user,
@@ -346,6 +344,83 @@ export class Store {
         fingerprint,
       );
       return task;
+    });
+  }
+  private insertTask(
+    user: string,
+    room: string,
+    agent: string,
+    reviewer: string | undefined,
+    prompt: string,
+    project: string,
+  ) {
+    const task = id();
+    this.exec(
+      'INSERT INTO tasks(id,room_id,requester_id,agent_id,reviewer_id,prompt,project_key,state,created_at) VALUES(?,?,?,?,?,?,?,?,?)',
+      task,
+      room,
+      user,
+      agent,
+      reviewer || null,
+      prompt,
+      project,
+      'queued',
+      Date.now(),
+    );
+    this.enqueue(task, agent, 'execute', 0, prompt);
+    return task;
+  }
+  dispatch(
+    user: string,
+    room: string,
+    text: string,
+    project: string,
+    key: string,
+  ) {
+    this.member(user, room);
+    const scoped = `dispatch:${user}:${key}`,
+      fingerprint = hash(JSON.stringify({ room, text, project }));
+    return this.transaction(() => {
+      const old = this.one('SELECT * FROM events WHERE event_key=?', scoped);
+      if (old) {
+        if (old.payload_hash !== fingerprint)
+          throw new AppError(409, '同一个发送标识不能用于不同内容');
+        const data = JSON.parse(old.payload);
+        return {
+          seq: old.seq,
+          task_ids: data.task_ids || [],
+          mode: data.mode || 'message',
+          replayed: true,
+        };
+      }
+      const roster = this.all(
+          'SELECT a.*,g.active FROM agents a JOIN room_agents g ON g.agent_id=a.id WHERE g.room_id=?',
+          room,
+        ),
+        plan = dispatchPlan(text, roster);
+      if (plan.error) throw new AppError(400, plan.error);
+      // Validate the entire recipient set before creating any task.
+      for (const a of plan.targets) this.canInvoke(user, room, a.id);
+      const taskIds = plan.executorIds.map((agent) =>
+        this.insertTask(user, room, agent, plan.reviewerId, text, project),
+      );
+      const seq = this.emit(
+        room,
+        user,
+        taskIds.length ? 'message.dispatched' : 'message.posted',
+        {
+          text,
+          mode: plan.mode,
+          agent_ids: plan.executorIds,
+          reviewer_id: plan.reviewerId || null,
+          task_ids: taskIds,
+        },
+        undefined,
+        undefined,
+        scoped,
+        fingerprint,
+      );
+      return { seq, task_ids: taskIds, mode: plan.mode, replayed: false };
     });
   }
   enqueue(
@@ -407,7 +482,7 @@ export class Store {
       )
         return null;
       const candidates = this.all(
-        "SELECT r.*,t.room_id,t.requester_id,t.project_key,t.state AS task_state,t.version FROM runs r JOIN tasks t ON t.id=r.task_id WHERE r.connector_id=? AND r.state='queued' ORDER BY r.created_at,r.id LIMIT 20",
+        "SELECT r.*,t.room_id,t.requester_id,t.project_key,t.state AS task_state,t.version FROM runs r JOIN tasks t ON t.id=r.task_id WHERE r.connector_id=? AND r.state='queued' ORDER BY r.created_at,r.rowid LIMIT 20",
         connector,
       );
       for (const row of candidates) {
@@ -432,15 +507,34 @@ export class Store {
           row.phase === 'review' ? 'reviewing' : 'implementing',
           row.task_id,
         );
+        const handle = agentHandles(
+          this.all(
+            'SELECT a.* FROM agents a JOIN room_agents g ON g.agent_id=a.id WHERE g.room_id=?',
+            row.room_id,
+          ),
+        ).find((a) => a.id === row.agent_id)?.handle;
+        const context =
+          row.phase === 'execute'
+            ? this.all(
+                "SELECT e.actor_id,e.payload,COALESCE(a.name,u.name,'成员') AS actor FROM events e LEFT JOIN agents a ON a.id=e.actor_id LEFT JOIN users u ON u.id=e.actor_id LEFT JOIN tasks t ON t.id=e.task_id WHERE e.room_id=? AND e.type IN ('message.posted','message.dispatched','task.created','run.completed') AND (t.project_key IS NULL OR t.project_key=?) ORDER BY e.seq DESC LIMIT 8",
+                row.room_id,
+                row.project_key,
+              )
+                .reverse()
+                .map((e) => ({
+                  actor: e.actor,
+                  text: String(JSON.parse(e.payload).text || '').slice(0, 1200),
+                }))
+            : [];
         this.emit(
           row.room_id,
           row.agent_id,
           'run.started',
-          { phase: row.phase, round: row.round },
+          { phase: row.phase, round: row.round, context, agent_handle: handle },
           row.task_id,
           row.id,
         );
-        return { ...row, ...updated };
+        return { ...row, ...updated, context, agent_handle: handle };
       }
       return null;
     });
