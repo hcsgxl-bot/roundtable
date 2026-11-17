@@ -15,6 +15,7 @@ import { Worker } from '../packages/connector/worker.ts';
 import { httpConnector } from '../packages/connector/http.ts';
 import { snapshot } from '../packages/connector/provider.ts';
 import { execFileSync } from 'node:child_process';
+import { requestId } from '../apps/web/src/browser.ts';
 
 const directories: string[] = [];
 after(() => {
@@ -524,5 +525,71 @@ test('Agent 不能占用系统或人类成员的 actor ID', (t) => {
           model: 'glm-5.3',
         }),
       /不合法|冲突/,
+    );
+});
+
+test('手机配对继承当前身份且一次有效，分享地址不使用 localhost', async (t) => {
+  const { app, store } = await buildServer({
+    dataDir: temp(t),
+    autoRun: false,
+    publicUrl: 'http://192.0.2.5:4317',
+  });
+  t.after(() => app.close());
+  assert.equal(
+    (await app.inject({ method: 'POST', url: '/api/session/pair' })).statusCode,
+    401,
+  );
+  const login = await app.inject({
+      method: 'POST',
+      url: '/api/session/local',
+      headers: { host: '127.0.0.1:4317' },
+    }),
+    cookie = `chatroom_session=${login.cookies[0].value}`;
+  const pair = await app.inject({
+      method: 'POST',
+      url: '/api/session/pair',
+      headers: { cookie },
+    }),
+    token = pair.json().token;
+  const redeem = await app.inject({
+    method: 'POST',
+    url: '/api/session/redeem',
+    payload: { token },
+  });
+  assert.equal(redeem.statusCode, 200);
+  const phone = await app.inject({
+    url: '/api/rooms/general',
+    headers: { cookie: `chatroom_session=${redeem.cookies[0].value}` },
+  });
+  assert.equal(phone.json().me.id, 'owner');
+  assert.equal(phone.json().share_origin, 'http://192.0.2.5:4317');
+  assert.equal(store.one('SELECT count(*) AS n FROM users').n, 1);
+  assert.equal(
+    (
+      await app.inject({
+        method: 'POST',
+        url: '/api/session/redeem',
+        payload: { token },
+      })
+    ).statusCode,
+    401,
+  );
+});
+
+test('局域网 HTTP 缺少 randomUUID 时仍可创建安全请求标识', () => {
+  const ids = new Set(
+    Array.from({ length: 100 }, () =>
+      requestId({
+        getRandomValues: globalThis.crypto.getRandomValues.bind(
+          globalThis.crypto,
+        ),
+      }),
+    ),
+  );
+  assert.equal(ids.size, 100);
+  for (const value of ids)
+    assert.match(
+      value,
+      /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/,
     );
 });

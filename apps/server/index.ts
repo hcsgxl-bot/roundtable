@@ -16,8 +16,24 @@ export async function buildServer(
     autoRun?: boolean;
     profiles?: AgentConfig[];
     projects?: Record<string, string>;
+    publicUrl?: string;
   } = {},
 ) {
+  const publicUrl = options.publicUrl ?? process.env.CHATROOM_PUBLIC_URL;
+  let shareOrigin = '';
+  if (publicUrl) {
+    const parsed = new URL(publicUrl);
+    if (
+      !['http:', 'https:'].includes(parsed.protocol) ||
+      parsed.username ||
+      parsed.password ||
+      parsed.search ||
+      parsed.hash ||
+      parsed.pathname !== '/'
+    )
+      throw new Error('CHATROOM_PUBLIC_URL 必须是无凭据的 HTTP(S) 根地址');
+    shareOrigin = parsed.origin;
+  }
   const dataDir = resolve(
     options.dataDir || process.env.CHATROOM_DATA_DIR || '.local',
   );
@@ -111,6 +127,22 @@ export async function buildServer(
     reply.clearCookie('chatroom_session', { path: '/' });
     return { ok: true };
   });
+  app.post('/api/session/pair', async (req) => {
+    const identity = user(req);
+    if (
+      !shareOrigin ||
+      ['localhost', '127.0.0.1', '[::1]'].includes(
+        new URL(shareOrigin).hostname,
+      )
+    )
+      throw new AppError(
+        409,
+        '手机连接尚未开放，请先配置可供手机访问的服务地址',
+      );
+    return {
+      token: store.token(identity, 'invite', undefined, 10 * 60 * 1000),
+    };
+  });
   app.get('/api/rooms', async (req) => {
     const u = user(req);
     return store.all(
@@ -118,9 +150,10 @@ export async function buildServer(
       u,
     );
   });
-  app.get('/api/rooms/:room', async (req) =>
-    store.snapshot(user(req), (req.params as any).room),
-  );
+  app.get('/api/rooms/:room', async (req) => ({
+    ...store.snapshot(user(req), (req.params as any).room),
+    share_origin: shareOrigin,
+  }));
   app.post(
     '/api/rooms/:room/invites',
     { schema: bodySchema({ name: str }, ['name']) },

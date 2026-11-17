@@ -16,6 +16,8 @@ npm start
 
 打开 <http://127.0.0.1:4317>。首次启动创建 `.local/config.json`、SQLite 数据库和独立 Git sandbox，不修改原有项目或全局 CLI 设置。默认仅监听本机；默认 Windows profile 使用 `Ubuntu-22.04` 中的 `~/.local/bin/claude` 和 `~/.local/bin/codex`，其他系统使用 PATH 中的 CLI。
 
+手机使用网页，无需安装 App。局域网体验时，手机与电脑连接同一路由器；服务设置 `HOST=0.0.0.0` 和 `CHATROOM_PUBLIC_URL=http://<电脑局域网IP>:4317`，仅向本地子网放行 TCP 4317。电脑页顶部点击“连接手机”，手机用相机扫描二维码并在浏览器打开，即可用当前账号加入同一房间；配对链接十分钟内有效且只能使用一次。未配置可供手机访问的地址时不会生成 localhost 配对链接。二维码由前端本地生成，不调用第三方二维码服务。
+
 按实际环境修改 `.local/config.json` 后重启服务：
 
 ```json

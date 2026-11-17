@@ -1,6 +1,15 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { createRoot } from 'react-dom/client';
 import './style.css';
+import { requestId, copyText } from './browser.ts';
+import qrcode from 'qrcode-generator';
+
+function qrImage(url: string) {
+  const code = qrcode(0, 'M');
+  code.addData(url);
+  code.make();
+  return code.createDataURL(5, 20);
+}
 
 const stateLabels: Record<string, string> = {
   queued: '等待执行',
@@ -123,13 +132,13 @@ function App() {
           ...(reviewer && reviewer !== agent ? { reviewer_id: reviewer } : {}),
           prompt: prompt.trim(),
           project_key: 'sandbox',
-          key: crypto.randomUUID(),
+          key: requestId(),
         });
         setSelected(result.id);
       } else
         await post('/rooms/general/messages', {
           text: prompt.trim(),
-          key: crypto.randomUUID(),
+          key: requestId(),
         });
       setPrompt('');
       await load();
@@ -190,12 +199,12 @@ function App() {
         name: inviteName.trim() || '我的机器',
       });
       const config = {
-        url: location.origin,
+        url: snapshot.share_origin || location.origin,
         token: c.token,
         room: 'general',
         profiles: [
           {
-            id: 'claude-' + crypto.randomUUID(),
+            id: 'claude-' + requestId(),
             name: inviteName.trim() || '我的 Claude',
             provider: 'claude',
             model: 'glm-5.3',
@@ -212,6 +221,21 @@ function App() {
       });
     } catch (e) {
       setError((e as Error).message);
+    }
+  }
+  async function pairPhone() {
+    try {
+      const { token } = await post('/session/pair', {});
+      setModal({ type: 'pair', title: '手机扫码连接', token });
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
+  async function copy(value: string) {
+    try {
+      await copyText(value);
+    } catch (e) {
+      setModal((previous) => ({ ...previous, copyHint: (e as Error).message }));
     }
   }
   if (login)
@@ -254,6 +278,8 @@ function App() {
     working = s.tasks.filter((t: any) =>
       ['queued', 'implementing', 'reviewing'].includes(t.state),
     ).length;
+  const inviteLink =
+    (s.share_origin || location.origin) + '/?invite=' + (modal?.token || '');
   const events = s.events.filter(
     (e: any) =>
       !['task.updated', 'agent.grant', 'member.joined'].includes(e.type),
@@ -347,6 +373,16 @@ function App() {
             </h1>
             <p>与 Agent 讨论，把工作一步步交付</p>
           </div>
+          <button
+            className="secondary phone-toggle"
+            onClick={pairPhone}
+            disabled={!s.share_origin}
+            title={
+              s.share_origin ? '手机扫码连接' : '手机接入等待配置局域网地址'
+            }
+          >
+            连接手机
+          </button>
           <button
             className="task-toggle"
             onClick={() => setMobilePanel(!mobilePanel)}
@@ -738,9 +774,7 @@ function App() {
                     <pre>{modal.content}</pre>
                     <button
                       className="primary full"
-                      onClick={() =>
-                        navigator.clipboard.writeText(modal.content)
-                      }
+                      onClick={() => copy(modal.content)}
                     >
                       复制连接器配置
                     </button>
@@ -784,22 +818,22 @@ function App() {
             ) : (
               <>
                 <p>
-                  邀请链接一小时内有效，仅可使用一次。协作者加入后可以查看并推进房间里已授权的工作。
+                  {modal.type === 'pair'
+                    ? '手机与电脑连接同一路由器，用相机扫码后在浏览器打开。链接十分钟内有效，仅可使用一次；登录后使用你当前的身份，查看和推进同一房间。'
+                    : '邀请链接一小时内有效，仅可使用一次。协作者加入后可以查看并推进房间里已授权的工作。'}
                 </p>
                 {modal.token ? (
                   <>
-                    <label>邀请链接</label>
-                    <input
-                      readOnly
-                      value={location.origin + '/?invite=' + modal.token}
+                    <img
+                      className="invite-qr"
+                      src={qrImage(inviteLink)}
+                      alt="手机扫描加入房间"
                     />
+                    <label>邀请链接</label>
+                    <input readOnly aria-label="加入链接" value={inviteLink} />
                     <button
                       className="primary full"
-                      onClick={() =>
-                        navigator.clipboard.writeText(
-                          location.origin + '/?invite=' + modal.token,
-                        )
-                      }
+                      onClick={() => copy(inviteLink)}
                     >
                       复制邀请链接
                     </button>
@@ -834,6 +868,7 @@ function App() {
                 )}
               </>
             )}
+            {modal.copyHint && <p role="status">{modal.copyHint}</p>}
           </section>
         </div>
       )}

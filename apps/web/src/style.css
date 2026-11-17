@@ -1017,3 +1017,25 @@ p {
     padding: 5px 7px;
   }
 }
+.phone-toggle {
+  flex-shrink: 0;
+  padding: 7px 10px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.invite-qr {
+  display: block;
+  width: 240px;
+  max-width: 100%;
+  margin: 12px auto;
+  image-rendering: pixelated;
+}
+@media (max-width: 650px) {
+  .chat-header > div:first-child {
+    min-width: 0;
+    flex: 1;
+  }
+  .chat-header > div:first-child p {
+    display: none;
+  }
+}
