@@ -1,8 +1,8 @@
 # 共作 · Agent Chatroom
 
-本地优先的项目协作房间，供人和原生编码 Agent 共同推进任务。当前为 0.1.0 alpha 发布准备版本。
+本地优先的项目协作房间，供人和原生编码 Agent 共同推进任务。当前为 0.1.0-alpha.1 候选版本。
 
-[文档](docs/README.md) · [贡献](CONTRIBUTING.md) · [安全](SECURITY.md) · [许可证](LICENSE)
+[文档](docs/README.md) · [贡献](CONTRIBUTING.md) · [安全](SECURITY.md) · [许可证](LICENSE) · [版本与发布](docs/RELEASING.md)
 
 一个轻量、自部署的项目聊天室。成员可以选择 `@Codex` 执行任务，完成后由 Claude Code 独立评审；评审要求修改时自动交回执行者，最多返工两轮，最后由人确认交付。
 

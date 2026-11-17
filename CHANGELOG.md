@@ -1,11 +1,12 @@
 # Changelog
 
-## 0.1.0 — 发布准备中
+## 0.1.0-alpha.1 — 候选版本
 
 - 以项目为中心的 Chatroom，支持邀请成员、Agent 授权、多端网页与手机配对。
 - `@` 单个 / 多位 Agent 派发，以及执行、固定产物独立评审、有限返工、人工交付。
 - 原生 Codex / Claude Code Connector，SQLite 持久记录、版本校验、停止与结果补交。
 - 项目新建、重命名、个人置顶、归档恢复；独立记录、草稿及默认执行目录。
 - 精简界面、可收起的项目详情、浅深色模式。
+- 按版本 spec、CI、独立 review 和 annotated tag 的发布流程；较大迭代做维护负担修剪。
 
 这是 alpha 发布准备记录，不表示已创建公开仓库、tag 或 GitHub Release。已知边界见 [架构](docs/ARCHITECTURE.md) 和 [安全说明](SECURITY.md)。

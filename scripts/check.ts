@@ -9,6 +9,7 @@ for (const step of [
   'licenses:check',
   'build',
   'repo:check',
+  'release:check',
 ]) {
   const result = spawnSync(process.execPath, [npm, 'run', step], {
     stdio: 'inherit',

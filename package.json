@@ -1,6 +1,6 @@
 {
   "name": "agent-chatroom",
-  "version": "0.1.0",
+  "version": "0.1.0-alpha.1",
   "private": true,
   "type": "module",
   "engines": {
@@ -14,15 +14,17 @@
     "typecheck": "tsc --noEmit",
     "test": "node --test --test-timeout=60000 tests/*.test.ts",
     "test:live": "node scripts/live-check.ts",
-    "format": "prettier --write apps packages scripts tests docs .github package.json tsconfig.json vite.config.ts README.md CONTRIBUTING.md SECURITY.md CHANGELOG.md THIRD_PARTY_NOTICES.md .prettierrc.json",
+    "format": "prettier --write apps packages scripts tests docs .github .agents package.json tsconfig.json vite.config.ts README.md CONTRIBUTING.md SECURITY.md CHANGELOG.md THIRD_PARTY_NOTICES.md .prettierrc.json",
     "start": "node apps/server/index.ts",
-    "format:check": "prettier --check apps packages scripts tests docs .github package.json tsconfig.json vite.config.ts README.md CONTRIBUTING.md SECURITY.md CHANGELOG.md THIRD_PARTY_NOTICES.md .prettierrc.json",
+    "format:check": "prettier --check apps packages scripts tests docs .github .agents package.json tsconfig.json vite.config.ts README.md CONTRIBUTING.md SECURITY.md CHANGELOG.md THIRD_PARTY_NOTICES.md .prettierrc.json",
     "licenses:update": "node scripts/licenses.ts --write",
     "licenses:check": "node scripts/licenses.ts",
     "repo:check": "node scripts/check-repo.ts",
     "repo:history": "node scripts/check-repo.ts --history",
     "setup:local": "node scripts/setup-local.ts",
-    "check": "node scripts/check.ts"
+    "check": "node scripts/check.ts",
+    "release:check": "node scripts/release-check.ts",
+    "release:verify": "node scripts/release-verify.ts"
   },
   "dependencies": {
     "@fastify/cookie": "^11.0.0",
