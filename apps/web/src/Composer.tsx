@@ -165,16 +165,8 @@ export function Composer({
       requestAnimationFrame(() => input.current?.focus());
     }
   }
-  const targetNames = plan.executorIds
-      .map((id) => '@' + handles.find((a) => a.id === id)?.handle)
-      .join('、'),
-    reviewer = handles.find((a) => a.id === plan.reviewerId);
   return (
     <div className="composer">
-      <div className="composer-top">
-        <span className="composer-label">发给谁，直接 @ 就好</span>
-        <span className="composer-shortcut">支持多位 Agent</span>
-      </div>
       <div className="mention-anchor">
         {menuOpen && (
           <div
@@ -268,22 +260,14 @@ export function Composer({
               send();
             }
           }}
-          placeholder="@Codex @Claude 一起看看这个问题…"
+          placeholder="输入消息…"
         />
       </div>
-      <div
-        className={'dispatch-preview ' + (plan.error ? 'invalid' : '')}
-        role={plan.error ? 'alert' : 'status'}
-      >
-        {plan.error ||
-          (plan.mode === 'review'
-            ? `${targetNames} 执行 → @${reviewer?.handle} 独立评审`
-            : plan.mode === 'broadcast'
-              ? `分别交给 ${targetNames}${plan.executorIds.length > 1 ? ' · 同一执行队列依次处理' : ''}`
-              : plan.unknown.length
-                ? `${plan.unknown.join('、')} 未匹配 Agent，将只发消息`
-                : '不提及 Agent 时，只发送普通消息')}
-      </div>
+      {(plan.error || plan.unknown.length > 0) && (
+        <div className="dispatch-preview invalid" role="alert">
+          {plan.error || `未找到 Agent：${plan.unknown.join('、')}`}
+        </div>
+      )}
       <div className="composer-bottom">
         <button
           type="button"
@@ -292,23 +276,15 @@ export function Composer({
           onClick={addMention}
           disabled={sending}
         >
-          @ <span>提及 Agent</span>
+          @
         </button>
         <button
           className="send-button"
           disabled={sending || !text.trim() || !!plan.error || menuOpen}
           onClick={send}
         >
-          {sending
-            ? '发送中'
-            : plan.mode === 'message'
-              ? '发送消息'
-              : '发送任务'}{' '}
-          <span>↑</span>
+          {sending ? '发送中' : '发送'} <span>↑</span>
         </button>
-      </div>
-      <div className="mention-help">
-        接力评审：@执行者 → @评审者　<span>Ctrl + Enter 发送</span>
       </div>
     </div>
   );

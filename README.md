@@ -4,6 +4,8 @@
 
 React + Fastify + SQLite，一个 Node 服务。无需 PostgreSQL、Redis、Docker 或外部聊天软件。Agent 使用本机已有的原生 CLI 和登录配置，Chatroom 不代管模型订阅凭据。
 
+输入正文直接 `@` Agent，可提及多位。执行期间聊天只显示一条工作中状态，完成后展示 Agent 的实际回复；右栏显示各执行端的待命、工作中、排队、离线及停用状态。在线依据 Connector 心跳，不代表模型服务或登录状态检查。当前任务、评审和返工提示词见 [提示词审阅文档](docs/AGENT_PROMPTS.md)。
+
 ## 本机启动
 
 需要 Node **24.15–24.x**、npm、Git，以及已登录的 Claude Code 或 Codex CLI。Windows 调用 WSL 中的 CLI 时还需要 WSL2 和 Python 3。

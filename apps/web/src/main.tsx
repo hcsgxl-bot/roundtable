@@ -5,6 +5,7 @@ import { requestId, copyText } from './browser.ts';
 import qrcode from 'qrcode-generator';
 import { Composer, MentionText } from './Composer.tsx';
 import { agentHandles } from '../../../packages/contracts/mentions.ts';
+import { agentActivity, conversationEvents } from './activity.ts';
 
 function qrImage(url: string) {
   const code = qrcode(0, 'M');
@@ -256,10 +257,7 @@ function App() {
     ).length;
   const inviteLink =
     (s.share_origin || location.origin) + '/?invite=' + (modal?.token || '');
-  const events = s.events.filter(
-    (e: any) =>
-      !['task.updated', 'agent.grant', 'member.joined'].includes(e.type),
-  );
+  const events = conversationEvents<any>(s.events, s.runs);
   return (
     <div className="app-shell">
       <aside className="sidebar">
@@ -301,11 +299,6 @@ function App() {
               <span>{a.name}</span>
               <small>{a.model || '原生 CLI'}</small>
             </div>
-            <span
-              className={
-                'dot ' + (Date.now() - a.last_seen > 60000 ? 'offline' : '')
-              }
-            />
           </div>
         ))}
         <div className="sidebar-note">
@@ -418,8 +411,7 @@ function App() {
             events.map((e: any) => {
               const a = s.agents.find((a: any) => a.id === e.actor_id),
                 isSystem = e.actor_id === 'system',
-                isProgress =
-                  e.type === 'run.progress' || e.type === 'run.started';
+                isProgress = e.type === 'run.started';
               if (isSystem)
                 return (
                   <div className="system-event" key={e.seq}>
@@ -432,12 +424,9 @@ function App() {
                 ? review.verdict === 'pass'
                   ? '评审通过，等待人工确认。'
                   : review.findings?.join('\n') || '评审需要人工核对。'
-                : e.payload.text ||
-                  (e.type === 'run.started'
-                    ? e.payload.phase === 'review'
-                      ? '开始独立评审…'
-                      : '已接到任务，开始执行…'
-                    : '');
+                : isProgress
+                  ? '已接到任务 · 工作中…'
+                  : e.payload.text || '';
               return (
                 <article
                   className={'message ' + (isProgress ? 'progress' : '')}
@@ -497,7 +486,6 @@ function App() {
                         <span>▤</span>
                         <div>
                           <strong>查看交付物</strong>
-                          <small>固定版本 · 可供独立评审</small>
                         </div>
                         <b>↗</b>
                       </button>
@@ -554,10 +542,6 @@ function App() {
             onSend={send}
             onError={setError}
           />
-          <div className="composer-hint">
-            <span>工作目录：独立 sandbox</span>
-            <span>@ 提及 · 单人 / 多人 / 接力</span>
-          </div>
         </footer>
       </main>
       <aside className={'inspector ' + (mobilePanel ? 'visible' : '')}>
@@ -566,6 +550,35 @@ function App() {
           <span>{s.tasks.length}</span>
           <button onClick={() => setMobilePanel(false)}>×</button>
         </div>
+        <section className="agent-monitor" aria-label="Agent 状态">
+          {s.agents.map((a: any) => {
+            const activity = agentActivity(a, s.runs);
+            return (
+              <div className="agent-activity" key={a.id}>
+                <span className={'avatar ' + a.provider}>
+                  {a.provider === 'claude' ? '✳' : '⌘'}
+                </span>
+                <div>
+                  <strong>{a.name}</strong>
+                  <small>{a.model || '原生 CLI'}</small>
+                </div>
+                <span
+                  className={'activity-state ' + activity.kind}
+                  title={
+                    activity.kind === 'offline'
+                      ? '执行端心跳已中断'
+                      : activity.kind === 'disabled'
+                        ? '房间调用已停用'
+                        : '执行端在线'
+                  }
+                >
+                  <i />
+                  {activity.label}
+                </span>
+              </div>
+            );
+          })}
+        </section>
         <div className="task-list">
           {!s.tasks.length ? (
             <div className="no-tasks">
@@ -668,11 +681,6 @@ function App() {
             )}
           </div>
         )}
-        <div className="inspector-note">
-          每次交接都有记录。
-          <br />
-          最终交付，由你决定。
-        </div>
       </aside>
       {modal && (
         <div className="modal-overlay" onClick={() => setModal(null)}>
