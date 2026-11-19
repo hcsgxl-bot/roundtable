@@ -511,6 +511,45 @@ svg {
   justify-content: space-between;
   gap: 8px;
 }
+.attach-button {
+  width: 32px;
+  height: 32px;
+  color: var(--muted);
+  display: grid;
+  place-items: center;
+}
+.composer-bottom .send-button {
+  margin-left: auto;
+}
+.composer-bottom {
+  justify-content: flex-start;
+}
+.attached-files {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.attached-files button {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  color: var(--muted);
+  padding: 4px 8px;
+}
+.message-file {
+  margin-top: 6px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.message-file a {
+  display: block;
+  color: inherit;
+}
+.message-file img {
+  max-width: min(100%, 320px);
+  max-height: 220px;
+  object-fit: contain;
+  border-radius: 6px;
+}
 .mention-add {
   font-size: 19px;
   width: 32px;

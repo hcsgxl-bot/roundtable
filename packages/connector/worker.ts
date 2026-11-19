@@ -97,7 +97,11 @@ export class Worker {
           }
         },
       );
-      const entry = { run, result, key: `${run.id}:${run.epoch}` },
+      const entry = {
+          run: { ...run, attachments: undefined },
+          result,
+          key: `${run.id}:${run.epoch}`,
+        },
         file = join(this.dir, 'outbox', `${run.id}.json`);
       writeFileSync(file + '.tmp', JSON.stringify(entry), { mode: 0o600 });
       renameSync(file + '.tmp', file);

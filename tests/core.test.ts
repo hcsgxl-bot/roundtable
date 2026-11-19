@@ -88,7 +88,7 @@ function review(s: Store, r: any, verdict = 'pass') {
     r.id,
   );
 }
-test('实现、独立评审、人工确认分别推进状态，重复结果不重复派工', (t) => {
+test('实现与独立评审完成后自动收尾，重复结果不重复派工', (t) => {
   const s = fixture(t),
     id = task(s);
   assert.equal(task(s), id);
@@ -103,11 +103,7 @@ test('实现、独立评审、人工确认分别推进状态，重复结果不�
   );
   const r = s.claim('test');
   review(s, r);
-  assert.equal(
-    s.one('SELECT state FROM tasks WHERE id=?', id).state,
-    'awaiting_acceptance',
-  );
-  s.accept('owner', id);
+  assert.equal(s.one('SELECT state FROM tasks WHERE id=?', id).state, 'done');
   assert.equal(s.one('SELECT state FROM tasks WHERE id=?', id).state, 'done');
 });
 test('任务补充替换旧队列，普通成员不能修改同一房间的他人任务', (t) => {
@@ -135,7 +131,7 @@ test('任务补充替换旧队列，普通成员不能修改同一房间的他�
   review(s, next);
   assert.throws(() => s.accept('owner', id, 1), { statusCode: 409 });
   assert.throws(() => s.accept('owner', id), { statusCode: 409 });
-  s.accept('owner', id, 2);
+  assert.equal(s.one('SELECT state FROM tasks WHERE id=?', id).state, 'done');
 });
 test('评审中保存补充，旧评审收尾后才排新版本并重新评审', (t) => {
   const s = fixture(t),
@@ -158,7 +154,7 @@ test('评审中保存补充，旧评审收尾后才排新版本并重新评审',
   const nextReview = s.claim('test');
   assert.notEqual(nextReview.artifact_id, previous.artifact_id);
   review(s, nextReview);
-  s.accept('owner', id, 2);
+  assert.equal(s.one('SELECT state FROM tasks WHERE id=?', id).state, 'done');
 });
 test('有补充时运行失联仍需人工核对，撤销授权阻止新版派发', (t) => {
   const s = fixture(t),
@@ -492,10 +488,7 @@ test('独立成员的 HTTP connector 可共享 Agent，并接收另一成员派�
   );
   await worker.tick();
   await worker.stop();
-  assert.equal(
-    s.one('SELECT state FROM tasks WHERE id=?', id).state,
-    'awaiting_acceptance',
-  );
+  assert.equal(s.one('SELECT state FROM tasks WHERE id=?', id).state, 'done');
   const run = s.one('SELECT * FROM runs WHERE task_id=?', id);
   assert.equal(run.connector_id, c.id);
   assert.equal(run.actual_model, 'glm-5.3');

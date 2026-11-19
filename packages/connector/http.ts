@@ -43,7 +43,7 @@ export function httpConnector(
     return data;
   }
   const transport: Transport = {
-    claim: () => request('/claim', {}),
+    claim: () => request('/claim', { projectInputs: true }),
     current: async (r) => {
       const status = await request(`/runs/${encodeURIComponent(r.id)}`);
       return status.state === 'running' && status.epoch === r.epoch;

@@ -221,7 +221,7 @@ test('普通消息不触发 Agent，新阶段包含同房间已有回复以理�
   );
   assert.equal(
     s.one('SELECT state FROM tasks WHERE id=?', first.task_ids[0]).state,
-    'awaiting_acceptance',
+    'done',
   );
 });
 test('派发 API 不接受客户端伪造的 Agent 列表或身份', async (t) => {

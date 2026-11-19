@@ -1,9 +1,8 @@
-export type Phase = 'execute' | 'review';
+export type Phase = 'execute' | 'review' | 'notify';
 export type TaskState =
   | 'queued'
   | 'implementing'
   | 'reviewing'
-  | 'awaiting_acceptance'
   | 'done'
   | 'needs_human'
   | 'cancelled';
@@ -33,7 +32,14 @@ export type RunRequest = {
   result?: string;
   context?: { actor: string; text: string }[];
   agent_handle?: string;
+  roster?: string[];
+  notify_handle?: string;
+  managed_folder?: boolean;
+  attachments?: FileInput[];
 };
+export type FileInput = { name: string; data: string };
+export const maxAttachmentBytes = 4 * 1024 * 1024;
+export const maxAttachments = 4;
 export type RunResult = {
   text: string;
   sessionId?: string;

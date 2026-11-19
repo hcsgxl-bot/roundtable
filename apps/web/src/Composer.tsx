@@ -9,6 +9,11 @@ import type {
   MentionAgent,
   AgentHandle,
 } from '../../../packages/contracts/mentions.ts';
+import {
+  maxAttachmentBytes,
+  maxAttachments,
+} from '../../../packages/contracts/index.ts';
+import type { FileInput } from '../../../packages/contracts/index.ts';
 import { requestId } from './browser.ts';
 
 export function MentionText({
@@ -42,7 +47,7 @@ type Props = {
   members: { id: string; name: string }[];
   draftKey: string;
   seed: { text: string; id: string } | null;
-  onSend: (text: string, key: string) => Promise<void>;
+  onSend: (text: string, key: string, files: FileInput[]) => Promise<void>;
   onError: (message: string) => void;
 };
 export function Composer({
@@ -69,6 +74,19 @@ export function Composer({
     intent = useRef<{ text: string; key: string } | null>(
       saved().intent || null,
     );
+  const [files, setFiles] = useState<File[]>([]),
+    picker = useRef<HTMLInputElement>(null);
+  function changeFiles(next: File[]) {
+    if (
+      next.length > maxAttachments ||
+      next.reduce((sum, file) => sum + file.size, 0) > maxAttachmentBytes
+    ) {
+      onError('每条消息最多 4 个附件，合计 4 MiB');
+      return;
+    }
+    intent.current = null;
+    setFiles(next);
+  }
   const handles = useMemo(() => agentHandles(agents), [agents]),
     plan = useMemo(() => dispatchPlan(text, agents), [text, agents]),
     query = mentionQuery(text, caret),
@@ -93,7 +111,10 @@ export function Composer({
     try {
       sessionStorage.setItem(
         draftKey,
-        JSON.stringify({ text: value, intent: intent.current }),
+        JSON.stringify({
+          text: value,
+          intent: files.length ? null : intent.current,
+        }),
       );
     } catch {}
   }
@@ -144,7 +165,7 @@ export function Composer({
     });
   }
   async function send() {
-    if (sending || !text.trim() || plan.error || menuOpen) return;
+    if (sending || (!text.trim() && !files.length) || plan.error) return;
     const value = text.trim();
     intent.current =
       intent.current?.text === value
@@ -153,7 +174,23 @@ export function Composer({
     persist(text);
     setSending(true);
     try {
-      await onSend(value, intent.current.key);
+      const inputs = await Promise.all(
+        files.map(
+          (file) =>
+            new Promise<FileInput>((resolve, reject) => {
+              const reader = new FileReader();
+              reader.onload = () =>
+                resolve({
+                  name: file.name,
+                  data: String(reader.result).split(',')[1],
+                });
+              reader.onerror = () => reject(new Error('附件读取失败'));
+              reader.readAsDataURL(file);
+            }),
+        ),
+      );
+      await onSend(value, intent.current.key, inputs);
+      setFiles([]);
       intent.current = null;
       setText('');
       persist('');
@@ -217,6 +254,13 @@ export function Composer({
           maxLength={20000}
           value={text}
           disabled={sending}
+          onPaste={(e) => {
+            const pasted = Array.from(e.clipboardData.files);
+            if (pasted.length) {
+              e.preventDefault();
+              changeFiles([...files, ...pasted]);
+            }
+          }}
           onChange={(e) => {
             update(e.target.value);
             setCaret(e.target.selectionStart);
@@ -264,12 +308,56 @@ export function Composer({
           placeholder="输入消息…"
         />
       </div>
-      {(plan.error || plan.unknown.length > 0) && (
+      {plan.error && (
         <div className="dispatch-preview invalid" role="alert">
-          {plan.error || `未找到 Agent：${plan.unknown.join('、')}`}
+          {plan.error}
+        </div>
+      )}
+      {!!files.length && (
+        <div className="attached-files">
+          {files.map((f, i) => (
+            <button
+              key={i}
+              disabled={sending}
+              onClick={() => changeFiles(files.filter((_, j) => i !== j))}
+              aria-label={'移除 ' + f.name}
+            >
+              {f.name} ×
+            </button>
+          ))}
         </div>
       )}
       <div className="composer-bottom">
+        <input
+          hidden
+          ref={picker}
+          type="file"
+          multiple
+          aria-label="选择附件"
+          onChange={(e) => {
+            changeFiles([...files, ...Array.from(e.target.files || [])]);
+            e.target.value = '';
+          }}
+        />
+        <button
+          type="button"
+          className="attach-button"
+          title="添加附件"
+          aria-label="添加附件"
+          disabled={sending}
+          onClick={() => picker.current?.click()}
+        >
+          <svg
+            width="19"
+            height="19"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.6"
+          >
+            <path d="m8 13 7.5-7.5a3.2 3.2 0 0 1 4.5 4.5L10 20a5 5 0 0 1-7-7l10-10m3 6-8 8a1.8 1.8 0 0 1-2.5-2.5L14 6" />
+          </svg>
+        </button>
         <button
           type="button"
           className="mention-add"
@@ -281,7 +369,7 @@ export function Composer({
         </button>
         <button
           className="send-button"
-          disabled={sending || !text.trim() || !!plan.error || menuOpen}
+          disabled={sending || (!text.trim() && !files.length) || !!plan.error}
           onClick={send}
         >
           {sending ? '发送中' : '发送'} <span>↑</span>

@@ -1,8 +1,15 @@
 import Fastify from 'fastify';
 import cookie from '@fastify/cookie';
 import staticFiles from '@fastify/static';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { resolve, join } from 'node:path';
+import {
+  existsSync,
+  realpathSync,
+  statSync,
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs';
+import { resolve, join, isAbsolute } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { Store } from './store.ts';
@@ -87,13 +94,16 @@ export async function buildServer(
   const str = { type: 'string', minLength: 1, maxLength: 200 },
     text = { type: 'string', minLength: 1, maxLength: 20000 };
   app.get('/api/health', async () => ({ ok: true, storage: 'sqlite' }));
-  app.post('/api/session/local', async (req, reply) => {
+  function requireLocal(req: any) {
     const host = (req.headers.host || '').split(':')[0];
     if (
       !['127.0.0.1', '::1'].includes(req.ip) ||
       !['127.0.0.1', 'localhost'].includes(host)
     )
       throw new AppError(403, '远程设备请使用邀请登录');
+  }
+  app.post('/api/session/local', async (req, reply) => {
+    requireLocal(req);
     const token = store.token('owner');
     reply.setCookie('chatroom_session', token, {
       httpOnly: true,
@@ -144,6 +154,85 @@ export async function buildServer(
       token: store.token(identity, 'invite', undefined, 10 * 60 * 1000),
     };
   });
+  function canonicalFolder(raw: string) {
+    if (
+      !isAbsolute(raw) ||
+      !statSync(raw, { throwIfNoEntry: false })?.isDirectory()
+    )
+      throw new AppError(400, '请输入本机已有目录的绝对路径');
+    return realpathSync.native(raw);
+  }
+  function requireHostOwner(req: any) {
+    requireLocal(req);
+    if (user(req) !== 'owner')
+      throw new AppError(403, '仅主机所有者可设置本机目录');
+  }
+  function localProject(req: any) {
+    requireHostOwner(req);
+    const room = req.params.room;
+    store.roomOwner('owner', room);
+    return store.one('SELECT * FROM rooms WHERE id=?', room);
+  }
+  app.get('/api/rooms/:room/folder', async (req) => {
+    const room = localProject(req);
+    return {
+      path:
+        store.one(
+          'SELECT path FROM local_folders WHERE project_key=?',
+          room.project_key,
+        )?.path ||
+        worker?.projects[room.project_key] ||
+        '',
+    };
+  });
+  app.put(
+    '/api/rooms/:room/folder',
+    {
+      schema: bodySchema(
+        { path: { type: 'string', minLength: 1, maxLength: 4096 } },
+        ['path'],
+      ),
+    },
+    async (req) => {
+      const room = localProject(req),
+        raw = (req.body as any).path.trim();
+      if (room.archived) throw new AppError(409, '项目已归档');
+      const path = canonicalFolder(raw);
+      const existing = store.one(
+        'SELECT path FROM local_folders WHERE project_key=?',
+        room.project_key,
+      );
+      if (existing?.path === path) return { path };
+      if (
+        store.one(
+          "SELECT 1 FROM tasks WHERE project_key=? AND state IN ('queued','implementing','reviewing','needs_human') LIMIT 1",
+          room.project_key,
+        )
+      )
+        throw new AppError(409, '请先结束或取消当前任务，再切换目录');
+      const occupied = store.one(
+        'SELECT 1 FROM local_folders WHERE path=? AND project_key<>?',
+        path,
+        room.project_key,
+      );
+      if (
+        occupied ||
+        Object.entries(worker?.projects || {}).some(
+          ([key, folder]) =>
+            key !== room.project_key && resolve(folder) === path,
+        )
+      )
+        throw new AppError(409, '该目录已绑定其他项目');
+      store.exec(
+        'INSERT INTO local_folders VALUES(?,?,?) ON CONFLICT(project_key) DO UPDATE SET path=excluded.path,changed_at=excluded.changed_at',
+        room.project_key,
+        path,
+        Date.now(),
+      );
+      if (worker) worker.projects[room.project_key] = path;
+      return { path };
+    },
+  );
   app.get('/api/rooms', async (req) => {
     return store.rooms(user(req));
   });
@@ -153,6 +242,7 @@ export async function buildServer(
       schema: bodySchema(
         {
           name: { type: 'string', minLength: 1, maxLength: 80 },
+          folder: { type: 'string', minLength: 1, maxLength: 4096 },
           agent_ids: {
             type: 'array',
             items: str,
@@ -166,7 +256,20 @@ export async function buildServer(
     },
     async (req) => {
       const b = req.body as any,
-        room = store.createRoom(user(req), b.name, b.agent_ids || [], b.key);
+        identity = user(req);
+      let folder: string | undefined;
+      if (b.folder) {
+        requireHostOwner(req);
+        folder = canonicalFolder(b.folder.trim());
+      }
+      const room = store.createRoom(
+        identity,
+        b.name,
+        b.agent_ids || [],
+        b.key,
+        folder,
+        Object.values(worker?.projects || {}),
+      );
       if (worker) provisionProject(room.project_key);
       return room;
     },
@@ -246,7 +349,28 @@ export async function buildServer(
   app.post(
     '/api/rooms/:room/dispatches',
     {
-      schema: bodySchema({ text, key: str, project_key: str }, ['text', 'key']),
+      bodyLimit: 6 * 1024 * 1024,
+      schema: bodySchema(
+        {
+          text: { ...text, minLength: 0 },
+          key: str,
+          project_key: str,
+          attachments: {
+            type: 'array',
+            maxItems: 4,
+            items: {
+              type: 'object',
+              required: ['name', 'data'],
+              additionalProperties: false,
+              properties: {
+                name: { type: 'string', maxLength: 180 },
+                data: { type: 'string', maxLength: 5592408 },
+              },
+            },
+          },
+        },
+        ['text', 'key'],
+      ),
     },
     async (req) => {
       const body = req.body as any;
@@ -256,6 +380,7 @@ export async function buildServer(
         body.text,
         body.project_key,
         body.key,
+        body.attachments,
       );
     },
   );
@@ -307,6 +432,29 @@ export async function buildServer(
       return { ok: true };
     },
   );
+  app.get('/api/rooms/:room/attachments/:file', async (req, reply) => {
+    const { room, file } = req.params as any;
+    store.member(user(req), room);
+    const row = store.one(
+      'SELECT name,mime,bytes FROM attachments WHERE room_id=? AND id=?',
+      room,
+      file,
+    );
+    if (!row) throw new AppError(404, '附件不存在');
+    const disposition = row.mime.startsWith('image/') ? 'inline' : 'attachment';
+    return reply
+      .header('Cache-Control', 'private, no-store')
+      .header('X-Content-Type-Options', 'nosniff')
+      .header('Content-Security-Policy', "default-src 'none'; sandbox")
+      .header(
+        'Content-Disposition',
+        disposition +
+          "; filename*=UTF-8''" +
+          encodeURIComponent(row.name).replace(/'/g, '%27'),
+      )
+      .type(row.mime)
+      .send(Buffer.from(row.bytes));
+  });
   app.get('/api/artifacts/:artifact', async (req) =>
     store.artifact(user(req), (req.params as any).artifact),
   );
@@ -398,7 +546,10 @@ export async function buildServer(
     },
   );
   app.post('/api/connector/claim', async (req) =>
-    store.claim(connector(req).connector_id),
+    store.claim(
+      connector(req).connector_id,
+      (req.body as any)?.projectInputs === true,
+    ),
   );
   app.get('/api/connector/runs/:run', async (req) => {
     const c = connector(req),
@@ -500,6 +651,14 @@ export async function buildServer(
   }
   let worker: Worker | undefined;
   function provisionProject(key: string) {
+    const bound = store.one(
+      'SELECT path FROM local_folders WHERE project_key=?',
+      key,
+    );
+    if (bound) {
+      if (worker) worker.projects[key] = bound.path;
+      return bound.path;
+    }
     const path = managedProjectPath(dataDir, key);
     initializeProject(path);
     if (worker) worker.projects[key] = path;
@@ -544,9 +703,14 @@ export async function buildServer(
     for (const room of store.rooms('owner'))
       if (room.project_key.startsWith('project-') && room.role === 'owner')
         projects[room.project_key] = provisionProject(room.project_key);
-    for (const path of Object.values(projects) as string[])
-      mkdirSync(path, { recursive: true });
-    const sandbox = projects.sandbox;
+    const bound = new Set<string>();
+    for (const row of store.all('SELECT project_key,path FROM local_folders')) {
+      bound.add(row.project_key);
+      projects[row.project_key] = row.path;
+    }
+    for (const [key, path] of Object.entries(projects))
+      if (!bound.has(key)) mkdirSync(path as string, { recursive: true });
+    const sandbox = !bound.has('sandbox') && projects.sandbox;
     if (sandbox && !existsSync(join(sandbox, '.git'))) {
       execFileSync('git', ['init', '--initial-branch=main'], {
         cwd: sandbox,
@@ -576,7 +740,24 @@ export async function buildServer(
     for (const p of profiles) store.addAgent('owner', 'local', p);
     worker = new Worker(
       {
-        claim: async () => store.claim('local'),
+        claim: async () => {
+          const run = store.claim('local');
+          if (!run) return null;
+          const managed =
+            run.project_key.startsWith('project-') ||
+            (run.project_key === 'sandbox' &&
+              resolve(projects.sandbox || '.') ===
+                resolve(dataDir, 'projects', 'sandbox'));
+          return {
+            ...run,
+            managed_folder:
+              managed &&
+              !store.one(
+                'SELECT 1 FROM local_folders WHERE project_key=?',
+                run.project_key,
+              ),
+          };
+        },
         current: async (r) =>
           store.one('SELECT state FROM runs WHERE id=?', r.id)?.state ===
           'running',

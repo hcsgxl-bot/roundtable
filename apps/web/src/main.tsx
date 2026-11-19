@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import './style.css';
 import { requestId, copyText } from './browser.ts';
 import qrcode from 'qrcode-generator';
+import type { FileInput } from '../../../packages/contracts/index.ts';
 import { Composer, MentionText } from './Composer.tsx';
 import { agentActivity, conversationEvents } from './activity.ts';
 import { Projects } from './Projects.tsx';
@@ -19,8 +20,7 @@ const stateLabels: Record<string, string> = {
   queued: '等待执行',
   implementing: '正在执行',
   reviewing: '独立评审',
-  awaiting_acceptance: '等待你确认',
-  done: '已交付',
+  done: '已完成',
   needs_human: '需要你处理',
   cancelled: '已停止',
 };
@@ -218,7 +218,7 @@ function App() {
         .querySelector<HTMLButtonElement>('.inspector-header button')
         ?.focus();
   }, [navigation, mobilePanel, narrow]);
-  async function send(text: string, key: string) {
+  async function send(text: string, key: string, attachments: FileInput[]) {
     setError('');
     const room = snapshot.room.id;
     const result = await post(
@@ -226,6 +226,7 @@ function App() {
       {
         text,
         key,
+        attachments,
       },
     );
     if (roomRef.current !== room) return;
@@ -242,7 +243,6 @@ function App() {
       await post(`/tasks/${task.id}/actions`, {
         action: kind,
         ...(kind === 'retry' ? { confirmed: true } : {}),
-        ...(kind === 'accept' ? { version: task.version } : {}),
       });
       await load();
     } catch (e) {
@@ -371,6 +371,10 @@ function App() {
       setModal({ type: 'connector', title: '管理 Agent' });
     }
     try {
+      if (kind === 'folder') {
+        const { path } = await api('/rooms/' + room.id + '/folder');
+        setModal({ type: 'folder', title: '项目目录', room: room.id, path });
+      }
       if (kind === 'pin')
         await post(`/rooms/${room.id}/preferences`, {
           pinned: !rooms.find((r) => r.id === room.id)?.pinned,
@@ -398,6 +402,7 @@ function App() {
         : await post('/rooms', {
             name: editing.name,
             agent_ids: editing.agents,
+            ...(editing.folder?.trim() && { folder: editing.folder.trim() }),
             key: editing.key,
           });
       setModal(null);
@@ -518,6 +523,10 @@ function App() {
           <h1 title={s.room.name}>{s.room.name}</h1>
           <ProjectMenu
             name={s.room.name}
+            localOwner={
+              s.me.id === 'owner' &&
+              ['127.0.0.1', 'localhost'].includes(location.hostname)
+            }
             owner={s.role === 'owner'}
             archived={!!s.room.archived}
             pinned={!!rooms.find((r) => r.id === s.room.id)?.pinned}
@@ -616,18 +625,38 @@ function App() {
                     >
                       <MentionText text={content} agents={s.agents} />
                     </div>
-                    {e.payload.artifact_id && (
-                      <button
-                        className="artifact-card"
-                        onClick={() => showArtifact(e.payload.artifact_id)}
-                      >
-                        <span>▤</span>
-                        <div>
-                          <strong>查看交付物</strong>
+                    {e.payload.attachments?.map((f: any) => {
+                      const url =
+                        '/api/rooms/' +
+                        encodeURIComponent(s.room.id) +
+                        '/attachments/' +
+                        encodeURIComponent(f.id);
+                      return (
+                        <div className="message-file" key={f.id}>
+                          {f.mime.startsWith('image/') && (
+                            <a href={url} target="_blank" rel="noreferrer">
+                              <img loading="lazy" src={url} alt={f.name} />
+                            </a>
+                          )}
+                          <a href={url} download={f.name}>
+                            {f.name}
+                          </a>
                         </div>
-                        <b>↗</b>
-                      </button>
-                    )}
+                      );
+                    })}
+                    {e.payload.artifact_id &&
+                      e.payload.artifact_kind === 'patch' && (
+                        <button
+                          className="artifact-card"
+                          onClick={() => showArtifact(e.payload.artifact_id)}
+                        >
+                          <span>▤</span>
+                          <div>
+                            <strong>查看改动</strong>
+                          </div>
+                          <b>↗</b>
+                        </button>
+                      )}
                     {e.task_id && !isProgress && (
                       <button
                         className="thread-link"
@@ -794,36 +823,31 @@ function App() {
           <div className="task-details">
             <span className="eyebrow">当前任务</span>
             <h3>{task.prompt}</h3>
-            <div className="steps">
-              {[
-                ['execute', '执行'],
-                ['review', task.reviewer_id ? '评审' : '未设评审'],
-                ['accept', '交付'],
-              ].map(([phase, label], i) => {
-                const completed =
-                  phase === 'execute'
-                    ? !!task.artifact_id
-                    : phase === 'review'
-                      ? !!task.reviewer_id &&
-                        ['awaiting_acceptance', 'done'].includes(task.state)
+            {task.reviewer_id && (
+              <div className="steps">
+                {[
+                  ['execute', '执行'],
+                  ['review', '评审'],
+                ].map(([phase, label], i) => {
+                  const completed =
+                    phase === 'execute'
+                      ? !!task.artifact_id
                       : task.state === 'done';
-                return (
-                  <div
-                    className={'step ' + (completed ? 'completed' : '')}
-                    key={phase}
-                  >
-                    <i>
-                      {phase === 'review' && !task.reviewer_id
-                        ? '—'
-                        : completed
-                          ? '✓'
-                          : i + 1}
-                    </i>
-                    <span>{label}</span>
-                  </div>
-                );
-              })}
-            </div>
+                  return (
+                    <div
+                      className={'step ' + (completed ? 'completed' : '')}
+                      key={phase}
+                    >
+                      <i>{completed ? '✓' : i + 1}</i>
+                      <span>{label}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+            {task.notify_id && (
+              <p className="round">完成后通知 {nameOf(s, task.notify_id)}</p>
+            )}
             {task.round > 0 && (
               <p className="round">
                 返工 {task.round} / {task.max_rounds} 轮
@@ -837,15 +861,7 @@ function App() {
                 className="secondary full"
                 onClick={() => showArtifact(task.artifact_id)}
               >
-                查看最新交付物 ↗
-              </button>
-            )}
-            {task.state === 'awaiting_acceptance' && (
-              <button
-                className="primary full"
-                onClick={() => action(task, 'accept')}
-              >
-                确认交付 ✓
+                查看结果快照 ↗
               </button>
             )}
             {task.state === 'needs_human' && (
@@ -858,7 +874,7 @@ function App() {
             )}
             {!s.room.archived &&
               (task.requester_id === s.me.id || s.role === 'owner') &&
-              !['done', 'cancelled', 'needs_human'].includes(task.state) && (
+              !['cancelled', 'needs_human'].includes(task.state) && (
                 <button
                   className="secondary full"
                   onClick={() =>
@@ -892,7 +908,53 @@ function App() {
             if (!modal.busy) setModal(null);
           }}
         >
-          {modal.type === 'project' ? (
+          {modal.type === 'folder' ? (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                const editing = modal;
+                setModal({ ...editing, busy: true });
+                try {
+                  await api('/rooms/' + editing.room + '/folder', {
+                    method: 'PUT',
+                    body: JSON.stringify({ path: editing.path }),
+                  });
+                  setModal(null);
+                } catch (err) {
+                  setModal({ ...editing, error: (err as Error).message });
+                }
+              }}
+            >
+              <label htmlFor="folder-path">本机工作目录</label>
+              <input
+                autoFocus
+                id="folder-path"
+                value={modal.path}
+                disabled={modal.busy}
+                onChange={(e) => setModal({ ...modal, path: e.target.value })}
+              />
+              {modal.error && (
+                <p role="alert" className="failure">
+                  {modal.error}
+                </p>
+              )}
+              <div className="dialog-actions">
+                <button
+                  type="button"
+                  disabled={modal.busy}
+                  onClick={() => setModal(null)}
+                >
+                  取消
+                </button>
+                <button
+                  className="primary"
+                  disabled={modal.busy || !modal.path.trim()}
+                >
+                  保存
+                </button>
+              </div>
+            </form>
+          ) : modal.type === 'project' ? (
             <form onSubmit={saveProject}>
               <label htmlFor="project-name">项目名称</label>
               <input
@@ -903,6 +965,21 @@ function App() {
                 disabled={modal.busy}
                 onChange={(e) => setModal({ ...modal, name: e.target.value })}
               />
+              {!modal.room &&
+                s.me.id === 'owner' &&
+                ['127.0.0.1', 'localhost'].includes(location.hostname) && (
+                  <>
+                    <label htmlFor="new-folder">本机工作目录（可选）</label>
+                    <input
+                      id="new-folder"
+                      value={modal.folder || ''}
+                      disabled={modal.busy}
+                      onChange={(e) =>
+                        setModal({ ...modal, folder: e.target.value })
+                      }
+                    />
+                  </>
+                )}
               {!modal.room && s.owned_agents.length > 0 && (
                 <fieldset>
                   <legend>Agent</legend>

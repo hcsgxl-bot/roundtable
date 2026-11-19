@@ -3,7 +3,8 @@ import { randomUUID, randomBytes, createHash } from 'node:crypto';
 import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { AppError } from '../../packages/contracts/index.ts';
-import type { RunResult } from '../../packages/contracts/index.ts';
+import { decodeFiles } from './uploads.ts';
+import type { FileInput, RunResult } from '../../packages/contracts/index.ts';
 import {
   agentHandles,
   dispatchPlan,
@@ -32,6 +33,9 @@ export class Store {
       CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY,task_id TEXT REFERENCES tasks(id),agent_id TEXT REFERENCES agents(id),connector_id TEXT REFERENCES connectors(id),phase TEXT NOT NULL,round INTEGER NOT NULL,attempt INTEGER NOT NULL DEFAULT 0,state TEXT NOT NULL,epoch INTEGER NOT NULL DEFAULT 0,task_version INTEGER NOT NULL,prompt TEXT NOT NULL,artifact_id TEXT,session_id TEXT,actual_model TEXT,result TEXT,lease_until INTEGER,created_at INTEGER NOT NULL,UNIQUE(task_id,phase,round,attempt));
       CREATE TABLE IF NOT EXISTS artifacts(id TEXT PRIMARY KEY,task_id TEXT REFERENCES tasks(id),run_id TEXT REFERENCES runs(id),sha256 TEXT NOT NULL,path TEXT NOT NULL,kind TEXT NOT NULL,base_commit TEXT,head_commit TEXT);
       CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT,room_id TEXT REFERENCES rooms(id),actor_id TEXT NOT NULL,task_id TEXT,run_id TEXT,type TEXT NOT NULL,payload TEXT NOT NULL,event_key TEXT UNIQUE,payload_hash TEXT,created_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS local_folders(project_key TEXT PRIMARY KEY,path TEXT NOT NULL UNIQUE,changed_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS attachments(id TEXT PRIMARY KEY, room_id TEXT NOT NULL REFERENCES rooms(id),name TEXT NOT NULL,mime TEXT NOT NULL,bytes BLOB NOT NULL);
+      CREATE TABLE IF NOT EXISTS task_files(task_id TEXT REFERENCES tasks(id),file_id TEXT REFERENCES attachments(id),PRIMARY KEY(task_id,file_id));
       CREATE INDEX IF NOT EXISTS events_room_seq ON events(room_id,seq);
       CREATE INDEX IF NOT EXISTS task_supplements ON events(task_id,seq) WHERE type='task.supplemented';
       CREATE INDEX IF NOT EXISTS runs_queue ON runs(connector_id,state,created_at);
@@ -60,7 +64,32 @@ export class Store {
       this.db.exec(
         'ALTER TABLE room_members ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0',
       );
-    this.db.exec('PRAGMA user_version=2');
+    if (
+      !this.all('PRAGMA table_info(tasks)').some((c) => c.name === 'notify_id')
+    )
+      this.db.exec(
+        'ALTER TABLE tasks ADD COLUMN notify_id TEXT REFERENCES agents(id)',
+      );
+    if (this.one('PRAGMA user_version').user_version < 3)
+      this.transaction(() => {
+        for (const task of this.all(
+          "SELECT id,room_id FROM tasks WHERE state='awaiting_acceptance'",
+        )) {
+          this.exec("UPDATE tasks SET state='done' WHERE id=?", task.id);
+          this.emit(
+            task.room_id,
+            'system',
+            'task.updated',
+            {
+              state: 'done',
+              previous_state: 'awaiting_acceptance',
+              reason: 'automatic_completion',
+            },
+            task.id,
+          );
+        }
+        this.db.exec('PRAGMA user_version=3');
+      });
     this.db
       .prepare('INSERT OR IGNORE INTO users VALUES(?,?)')
       .run('owner', '你');
@@ -126,13 +155,22 @@ export class Store {
       user,
     );
   }
-  createRoom(user: string, name: string, agentIds: string[], key: string) {
+  createRoom(
+    user: string,
+    name: string,
+    agentIds: string[],
+    key: string,
+    folder?: string,
+    usedFolders: string[] = [],
+  ) {
     const title = name.trim();
     if (!title || title.length > 80)
       throw new AppError(400, '项目名称须为 1–80 个字符');
     const agents = [...new Set(agentIds)].sort(),
       scoped = `room-create:${user}:${key}`;
-    const fingerprint = hash(JSON.stringify({ name: title, agents }));
+    const fingerprint = hash(
+      JSON.stringify({ name: title, agents, ...(folder && { folder }) }),
+    );
     return this.transaction(() => {
       const old = this.one('SELECT * FROM events WHERE event_key=?', scoped);
       if (old) {
@@ -151,6 +189,19 @@ export class Store {
           );
       const room = id(),
         project = `project-${room}`;
+      if (folder) {
+        if (
+          usedFolders.includes(folder) ||
+          this.one('SELECT 1 FROM local_folders WHERE path=?', folder)
+        )
+          throw new AppError(409, '该目录已绑定其他项目');
+        this.exec(
+          'INSERT INTO local_folders VALUES(?,?,?)',
+          project,
+          folder,
+          Date.now(),
+        );
+      }
       this.exec(
         'INSERT INTO rooms(id,name,description,project_key,created_at) VALUES(?,?,?,?,?)',
         room,
@@ -385,8 +436,9 @@ export class Store {
       this.emit(room, user, 'agent.grant', { agent_id: agent, active });
       if (!active) {
         for (const task of this.all(
-          "SELECT * FROM tasks WHERE room_id=? AND (agent_id=? OR reviewer_id=?) AND state NOT IN ('done','cancelled')",
+          "SELECT * FROM tasks WHERE room_id=? AND (agent_id=? OR reviewer_id=? OR notify_id=?) AND state NOT IN ('done','cancelled')",
           room,
+          agent,
           agent,
           agent,
         ))
@@ -553,13 +605,24 @@ export class Store {
     text: string,
     project: string,
     key: string,
+    inputs: FileInput[] = [],
   ) {
+    const files = decodeFiles(inputs);
+    if (!text.trim() && !files.length)
+      throw new AppError(400, '请输入消息或添加附件');
     const projectKey = this.writableRoom(user, room).project_key;
     if (project && project !== projectKey)
       throw new AppError(400, '任务目录与当前项目不匹配');
     project = projectKey;
     const scoped = `dispatch:${user}:${key}`,
-      fingerprint = hash(JSON.stringify({ room, text, project }));
+      fingerprint = hash(
+        JSON.stringify({
+          room,
+          text,
+          project,
+          ...(inputs.length && { inputs }),
+        }),
+      );
     return this.transaction(() => {
       const old = this.one('SELECT * FROM events WHERE event_key=?', scoped);
       if (old) {
@@ -584,6 +647,28 @@ export class Store {
       const taskIds = plan.executorIds.map((agent) =>
         this.insertTask(user, room, agent, plan.reviewerId, text, project),
       );
+      for (const task of taskIds) {
+        if (plan.notifyId)
+          this.exec(
+            'UPDATE tasks SET notify_id=? WHERE id=?',
+            plan.notifyId,
+            task,
+          );
+      }
+      const attachments = files.map(({ name, mime, bytes }) => {
+        const fileId = id();
+        this.exec(
+          'INSERT INTO attachments VALUES(?,?,?,?,?)',
+          fileId,
+          room,
+          name,
+          mime,
+          bytes,
+        );
+        for (const task of taskIds)
+          this.exec('INSERT INTO task_files VALUES(?,?)', task, fileId);
+        return { id: fileId, name, mime, size: bytes.length };
+      });
       const seq = this.emit(
         room,
         user,
@@ -591,6 +676,8 @@ export class Store {
         {
           text,
           mode: plan.mode,
+          ...(attachments.length && { attachments }),
+          ...(plan.notifyId && { notify_id: plan.notifyId }),
           agent_ids: plan.executorIds,
           reviewer_id: plan.reviewerId || null,
           task_ids: taskIds,
@@ -655,11 +742,21 @@ export class Store {
           throw new AppError(409, '同一个发送标识不能用于不同补充');
         return { seq: old.seq };
       }
-      if (['done', 'cancelled', 'needs_human'].includes(task.state))
+      if (['cancelled', 'needs_human'].includes(task.state))
         throw new AppError(409, '当前状态无法补充要求');
+      if (
+        this.one(
+          'SELECT 1 FROM local_folders WHERE project_key=? AND changed_at> ?',
+          task.project_key,
+          task.created_at,
+        )
+      )
+        throw new AppError(409, '项目目录已切换，请发起新任务');
       this.canInvoke(task.requester_id, task.room_id, task.agent_id);
       if (task.reviewer_id)
         this.canInvoke(task.requester_id, task.room_id, task.reviewer_id);
+      if (task.notify_id)
+        this.canInvoke(task.requester_id, task.room_id, task.notify_id);
       const existingLength = this.taskSupplements(taskId).reduce(
         (sum, addition) => sum + addition.length,
         0,
@@ -733,7 +830,7 @@ export class Store {
         connector,
       );
   }
-  claim(connector: string) {
+  claim(connector: string, projectInputs = true) {
     return this.transaction(() => {
       if (
         this.one(
@@ -743,7 +840,7 @@ export class Store {
       )
         return null;
       const candidates = this.all(
-        "SELECT r.*,t.room_id,t.requester_id,t.project_key,t.state AS task_state,t.version FROM runs r JOIN tasks t ON t.id=r.task_id WHERE r.connector_id=? AND r.state='queued' ORDER BY r.created_at,r.rowid LIMIT 20",
+        "SELECT r.*,t.room_id,t.requester_id,t.project_key,t.notify_id,t.state AS task_state,t.version FROM runs r JOIN tasks t ON t.id=r.task_id WHERE r.connector_id=? AND r.state='queued' ORDER BY r.created_at,r.rowid LIMIT 20",
         connector,
       );
       for (const row of candidates) {
@@ -757,6 +854,29 @@ export class Store {
         } catch {
           continue;
         }
+        if (
+          !projectInputs &&
+          (row.phase === 'notify' ||
+            this.one(
+              'SELECT 1 FROM task_files WHERE task_id=? LIMIT 1',
+              row.task_id,
+            ))
+        ) {
+          this.exec("UPDATE runs SET state='failed' WHERE id=?", row.id);
+          this.exec(
+            "UPDATE tasks SET state='needs_human' WHERE id=?",
+            row.task_id,
+          );
+          this.emit(
+            row.room_id,
+            'system',
+            'task.blocked',
+            { text: '请升级该 Agent 的连接器以接收附件或通知，再重试。' },
+            row.task_id,
+            row.id,
+          );
+          continue;
+        }
         const updated = this.one(
           "UPDATE runs SET state='running',epoch=epoch+1,lease_until=? WHERE id=? AND state='queued' RETURNING *",
           Date.now() + 60000,
@@ -768,12 +888,29 @@ export class Store {
           row.phase === 'review' ? 'reviewing' : 'implementing',
           row.task_id,
         );
-        const handle = agentHandles(
+        const members = agentHandles(
           this.all(
-            'SELECT a.* FROM agents a JOIN room_agents g ON g.agent_id=a.id WHERE g.room_id=?',
+            'SELECT a.*,g.active FROM agents a JOIN room_agents g ON g.agent_id=a.id WHERE g.room_id=?',
             row.room_id,
           ),
-        ).find((a) => a.id === row.agent_id)?.handle;
+        );
+        const handle = members.find((a) => a.id === row.agent_id)?.handle;
+        const roster = members
+          .filter((a) => a.active)
+          .map((a) => '@' + a.handle);
+        const notify_handle = members.find(
+          (a) => a.id === row.notify_id,
+        )?.handle;
+        const attachments =
+          row.phase === 'execute'
+            ? this.all(
+                'SELECT a.name,a.bytes FROM attachments a JOIN task_files f ON f.file_id=a.id WHERE f.task_id=? ORDER BY f.rowid',
+                row.task_id,
+              ).map((a) => ({
+                name: a.name,
+                data: Buffer.from(a.bytes).toString('base64'),
+              }))
+            : [];
         const context =
           row.phase === 'execute'
             ? this.all(
@@ -795,7 +932,15 @@ export class Store {
           row.task_id,
           row.id,
         );
-        return { ...row, ...updated, context, agent_handle: handle };
+        return {
+          ...row,
+          ...updated,
+          context,
+          agent_handle: handle,
+          roster,
+          notify_handle,
+          attachments,
+        };
       }
       return null;
     });
@@ -910,6 +1055,8 @@ export class Store {
           text: result.text,
           model: result.model,
           artifact_id: artifactId,
+          artifact_kind: result.artifact?.kind || 'report',
+          phase: r.phase,
           review: result.review,
           ...(superseded && { superseded: true }),
         },
@@ -921,7 +1068,20 @@ export class Store {
       if (superseded) {
         this.enqueueRevision(task);
       } else if (r.phase === 'execute') {
-        if (task.reviewer_id) {
+        if (task.notify_id) {
+          this.enqueue(
+            task.id,
+            task.notify_id,
+            'notify',
+            task.round,
+            JSON.stringify({
+              request: this.requirements(task),
+              from: r.agent_id,
+              result: result.text,
+            }),
+          );
+          this.exec("UPDATE tasks SET state='queued' WHERE id=?", task.id);
+        } else if (task.reviewer_id) {
           try {
             this.canInvoke(task.requester_id, task.room_id, task.reviewer_id);
             this.enqueue(
@@ -946,11 +1106,9 @@ export class Store {
               task.id,
             );
           }
-        } else
-          this.exec(
-            "UPDATE tasks SET state='awaiting_acceptance' WHERE id=?",
-            task.id,
-          );
+        } else this.exec("UPDATE tasks SET state='done' WHERE id=?", task.id);
+      } else if (r.phase === 'notify') {
+        this.exec("UPDATE tasks SET state='done' WHERE id=?", task.id);
       } else {
         const a = this.one('SELECT * FROM artifacts WHERE id=?', r.artifact_id),
           review = result.review;
@@ -974,10 +1132,7 @@ export class Store {
             task.id,
           );
         } else if (review.verdict === 'pass')
-          this.exec(
-            "UPDATE tasks SET state='awaiting_acceptance' WHERE id=?",
-            task.id,
-          );
+          this.exec("UPDATE tasks SET state='done' WHERE id=?", task.id);
         else if (
           review.verdict === 'changes_required' &&
           task.round < task.max_rounds
@@ -1057,22 +1212,14 @@ export class Store {
       const t = this.one('SELECT * FROM tasks WHERE id=?', taskId);
       if (!t) throw new AppError(404, '任务不存在');
       this.member(user, t.room_id);
-      if (t.state !== 'awaiting_acceptance')
-        throw new AppError(409, '任务尚未等待人工确认');
+      if (t.state !== 'done') throw new AppError(409, '任务尚未等待人工确认');
       if (
         expectedVersion === undefined
           ? this.taskSupplements(taskId).length > 0
           : expectedVersion !== t.version
       )
         throw new AppError(409, '任务版本已更新，请查看当前交付物后再确认');
-      this.exec("UPDATE tasks SET state='done' WHERE id=?", taskId);
-      this.emit(
-        t.room_id,
-        user,
-        'task.accepted',
-        { text: '交付已确认' },
-        taskId,
-      );
+      // Cached older clients may acknowledge a result that is already complete.
     });
   }
   retry(user: string, taskId: string) {

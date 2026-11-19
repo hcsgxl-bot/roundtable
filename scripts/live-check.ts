@@ -109,11 +109,10 @@ try {
       }),
       snapshot = (await response.json()) as any;
     state = snapshot.tasks.find((t: any) => t.id === taskId)?.state;
-    if (['awaiting_acceptance', 'needs_human', 'cancelled'].includes(state))
-      break;
+    if (['done', 'needs_human', 'cancelled'].includes(state)) break;
     await new Promise((r) => setTimeout(r, 1000));
   }
-  assert.equal(state, 'awaiting_acceptance');
+  assert.equal(state, 'done');
   assert.equal(
     readFileSync(join(project, 'member-check.txt'), 'utf8'),
     'LIVE_MEMBER_OK\n',
@@ -135,7 +134,6 @@ try {
     createHash('sha256').update(artifact.content).digest('hex'),
     artifact.sha256,
   );
-  await post(`/tasks/${taskId}/actions`, { action: 'accept' }, owner);
   report = {
     ...report,
     passed: true,

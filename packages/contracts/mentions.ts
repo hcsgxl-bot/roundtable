@@ -119,10 +119,18 @@ export function dispatchPlan(text: string, agents: MentionAgent[]) {
   const unknown = found.filter((m) => !m.agent).map((m) => `@${m.token}`);
   let error = '',
     reviewerId: string | undefined,
+    notifyId: string | undefined,
     executorIds = targets.map((a) => a.id);
   const masked = mentionText(text);
   const unfinished = [...masked.matchAll(/@(?=$|\s)/g)].some((match) =>
     boundary(masked, match.index!),
+  );
+  const negatedRelay = found.some(
+    (m) =>
+      m.agent &&
+      /(?:不要|不用|无需|别|避免)\s*(?:再)?(?:通知|告知|告诉|转告|转发给|同步给)\s*$/i.test(
+        masked.slice(0, m.start),
+      ),
   );
   const flows = found.flatMap((m, index) => {
     if (!index || !m.agent || !found[index - 1].agent) return [];
@@ -136,15 +144,23 @@ export function dispatchPlan(text: string, agents: MentionAgent[]) {
         /^\s*[，,:：]?\s*(?:请\s*)?(?:(?:进行|负责)\s*)?(?:评审|审查|review)/i.test(
           after,
         );
-    return arrow || natural
-      ? [{ executor: found[index - 1].agent!, reviewer: m.agent }]
+    const notify =
+      /(?:通知|告知|告诉|转告|转发给|同步给|notify)\s*(?:(?:另一个|另一位)\s*(?:agent|成员)\s*)?$/i.test(
+        between,
+      );
+    return arrow || natural || notify
+      ? [{ executor: found[index - 1].agent!, reviewer: m.agent, notify }]
       : [];
   });
-  if (targets.some((a) => a.active === 0))
+  if (negatedRelay) error = '请仅 @ 需要参与的成员';
+  else if (targets.some((a) => a.active === 0))
     error = '有 Agent 尚未获授权在房间工作，请移除对应提及';
   else if (targets.length > 8) error = '一条消息最多派发给 8 位 Agent';
   else if (targets.length && unfinished) error = '请先完成 @ 提及，再发送任务';
-  else if (targets.length && unknown.length)
+  else if (
+    targets.length &&
+    found.some((m) => !m.agent && /^[a-z0-9_-]+$/i.test(m.token))
+  )
     error = `请先确认未识别或有重名的提及：${unknown.join('、')}`;
   else if (flows.length) {
     if (
@@ -155,20 +171,58 @@ export function dispatchPlan(text: string, agents: MentionAgent[]) {
       error = '接力评审需要一位执行者和另一位评审者；多人分别处理时请去掉箭头';
     else {
       executorIds = [flows[0].executor.id];
-      reviewerId = flows[0].reviewer.id;
+      if (flows[0].notify) notifyId = flows[0].reviewer.id;
+      else reviewerId = flows[0].reviewer.id;
     }
+  }
+  const soleMention = found.find((m) => m.agent);
+  if (
+    !error &&
+    targets.length === 1 &&
+    soleMention &&
+    /(?:然后|完成后|做完后|之后|再)\s*(?:通知|告知|告诉|转告|转发给|同步给)\s*(?:(?:另一个|另一位)\s*(?:agent|成员)\s*)?$/i.test(
+      masked.slice(0, soleMention.start),
+    )
+  ) {
+    const peers = agentHandles(agents).filter(
+      (a) => a.active !== 0 && a.id !== targets[0].id,
+    );
+    if (peers.length === 1) {
+      notifyId = targets[0].id;
+      executorIds = [peers[0].id];
+      targets.unshift(peers[0]);
+    } else error = '请用 @ 指定执行者和要通知的成员';
+  }
+  if (
+    !error &&
+    !flows.length &&
+    targets.length === 1 &&
+    /(?:通知|告知|告诉|转告)\s*(?:另一个|另一位)\s*(?:agent|成员)(?!\s*@)/i.test(
+      masked,
+    )
+  ) {
+    const peers = agentHandles(agents).filter(
+      (a) => a.active !== 0 && a.id !== targets[0].id,
+    );
+    if (peers.length === 1) {
+      notifyId = peers[0].id;
+      targets.push(peers[0]);
+    } else error = '请用 @ 指定要通知的项目成员';
   }
   if (found.some((m) => m.ambiguous))
     error = `提及有重名，请从 @ 列表选择具体 Agent：${unknown.join('、')}`;
   return {
-    mode: reviewerId
-      ? ('review' as const)
-      : targets.length
-        ? ('broadcast' as const)
-        : ('message' as const),
+    mode: notifyId
+      ? ('notify' as const)
+      : reviewerId
+        ? ('review' as const)
+        : targets.length
+          ? ('broadcast' as const)
+          : ('message' as const),
     targets,
     executorIds,
     reviewerId,
+    notifyId,
     unknown,
     error,
   };

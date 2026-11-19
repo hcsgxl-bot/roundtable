@@ -112,12 +112,14 @@ export function Dialog({
 export function ProjectMenu({
   name,
   owner,
+  localOwner,
   archived,
   pinned,
   onAction,
 }: {
   name: string;
   owner: boolean;
+  localOwner: boolean;
   archived: boolean;
   pinned: boolean;
   onAction: (action: string) => void;
@@ -148,7 +150,14 @@ export function ProjectMenu({
       </summary>
       <div className="menu-surface">
         {(owner
-          ? ['rename', 'pin', 'invite', 'agents', 'archive']
+          ? [
+              'rename',
+              ...(localOwner && !archived ? ['folder'] : []),
+              'pin',
+              'invite',
+              'agents',
+              'archive',
+            ]
           : ['pin', 'agents']
         ).map((action) => (
           <button
@@ -160,6 +169,7 @@ export function ProjectMenu({
           >
             {
               {
+                folder: '项目目录…',
                 rename: '重命名…',
                 pin: pinned ? '取消置顶' : '置顶',
                 invite: '邀请成员…',
