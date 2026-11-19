@@ -4,11 +4,11 @@
 
 ## 来源与适用范围
 
-| 来源                                                                                                                                        | 核对情况                                                    | 使用边界                                                              |
-| ------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- | --------------------------------------------------------------------- |
-| Anthropic：[Building always-on agents](https://claude.com/resources/articles/building-always-on-agents)，2026-11-13                         | 已读原文                                                    | 持续服务 Agent 的通用运行思路，不是多用户 Chatroom 产品方案           |
-| 用户提供的 [DeepSeek 微信文章](https://mp.weixin.qq.com/s/zoS7GlReWPhfCjENGxXCdg)                                                           | 原文访问受限，未核对正文                                    | 保留为待补充来源，不据此断言文章细节                                  |
-| DeepSeek：[dsh-superagent-prototype](https://github.com/deepseek-ai/dsh-superagent-prototype/tree/8c32a9dc5d72c033816c6a8110b37f40cf94fba4) | 已读 README、理念、领域、授权、执行和架构文档；固定到此提交 | 独立的一手交叉参考，不冒充微信文章全文，也不代表完整 DeepSeek Harness |
+| 来源                                                                                                                                        | 核对情况                                                                                                           | 使用边界                                                                                                   |
+| ------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------- |
+| Anthropic：[Building always-on agents](https://claude.com/resources/articles/building-always-on-agents)，2026-11-13                         | 已读原文                                                                                                           | 持续服务 Agent 的通用运行思路，不是多用户 Chatroom 产品方案                                                |
+| DeepSeekHarness《Super-agent 设计探索：迈向更自主的 Agent 系统》                                                                            | 已核对 [B 站作者发布版](https://www.bilibili.com/opus/1265361021143351318)，署名 Yujia Qiao，页面编辑于 2026-10-31 | [用户提供的微信链接](https://mp.weixin.qq.com/s/zoS7GlReWPhfCjENGxXCdg)未逐字比对，以下章节号以 B 站版为准 |
+| DeepSeek：[dsh-superagent-prototype](https://github.com/deepseek-ai/dsh-superagent-prototype/tree/8c32a9dc5d72c033816c6a8110b37f40cf94fba4) | 已读 README、理念、领域、授权、执行和架构文档；固定到此提交                                                        | 独立的一手交叉参考，不冒充微信文章全文，也不代表完整 DeepSeek Harness                                      |
 
 DeepSeek 的 README 明确说明：这是面向单个 GitHub 仓库、可选接入飞书的研究原型，不是正式产品；公开代码与内部系统、设计文章并不完全一致，文章中的部分方向尚未实现。因此应借鉴边界与恢复方法，不照搬功能清单。[原型说明](https://github.com/deepseek-ai/dsh-superagent-prototype/blob/8c32a9dc5d72c033816c6a8110b37f40cf94fba4/README.md)
 
@@ -19,6 +19,14 @@ Anthropic 将持续服务拆成事件收件箱、定时器、记忆、权限与�
 DeepSeek 则把获得授权的工作 Ticket 与一次派工 Assignment、执行 Session 分开管理；消息可作为上下文送达，不能因此扩大工作权限。它把减少人的注意力消耗作为产品原则，持久化待执行副作用，再在事务提交后执行。[理念](https://github.com/deepseek-ai/dsh-superagent-prototype/blob/8c32a9dc5d72c033816c6a8110b37f40cf94fba4/docs/000-philosophy.md)、[领域](https://github.com/deepseek-ai/dsh-superagent-prototype/blob/8c32a9dc5d72c033816c6a8110b37f40cf94fba4/docs/001-domain.md)、[授权](https://github.com/deepseek-ai/dsh-superagent-prototype/blob/8c32a9dc5d72c033816c6a8110b37f40cf94fba4/docs/002-authorization.md)、[架构](https://github.com/deepseek-ai/dsh-superagent-prototype/blob/8c32a9dc5d72c033816c6a8110b37f40cf94fba4/docs/007-architecture.md)
 
 **我们的推导：让 Chatroom 持续维护任务，按需唤醒 Agent。** 自动推进的基础是持久状态、授权、可靠交接与停止条件。增加一个始终思考的总指挥模型，不能替代这些基础。
+
+## 从作者的设计回到一条群聊任务
+
+DeepSeek 在第 2、3 节把新任务分派交给 Router，已确定归属的话题更新则直接送给订阅它的 Worker。第 7.1 节给出了这个取舍的代价：关闭直通后，Router 的决定数增加约 30%，任务完成时间基本相同。每种方案跑了五次，编码用延时工具模拟，所以这组数据支持评估路由开销，真实代码评审质量仍需单独验证。[作者发布版，第 2、3、7 节](https://www.bilibili.com/opus/1265361021143351318)
+
+对我们的例子，用户在项目房间发出“@Codex 实现，完成后交给 @Claude 评审”，已经给出了交接顺序。建议由服务端保存这项任务，Codex 提交产物后，Claude Code 取得对应版本和验收条件。如果用户在手机上**回复这项任务**补充“还要兼容旧配置”，应当能看到补充已送达哪个阶段。若要求影响了正在评审的产物，应回到执行阶段更新产物，再评审新版本。这样可以把“用户补充了什么”和“评审实际看到了什么”对应起来。
+
+第 6 节还提出独立 Watchdog 同时检查进程和任务进展。对 Chatroom，成员栏的在线状态只回答 Connector 是否可联络。任务卡可以另列最近一次产物、评审或用户答复；长期没有新证据时提示人工核对。这样人在手机上就能判断该等谁，后台也无需为刷新状态持续调用模型。[作者发布版，第 6 节](https://www.bilibili.com/opus/1265361021143351318)
 
 ## 对 Chatroom 的六项取舍
 
@@ -85,4 +93,4 @@ DeepSeek 原型自身也使用 SQLite，并将持久副作用队列与实际执�
 
 后续验收重点：重复事件只创建一次工作；崩溃后不盲目重做外部操作；等待期间撤销授权能够阻止继续；旧评审不能批准新产物；通知失败不重跑执行；两个 Agent 不并发改写同一未隔离目录；无任务时没有模型调用。这些是候选验收条件，不是本轮已经新增或跑过的测试。
 
-本文保留参考推导；长期约束归入[产品原则](PRINCIPLES.md)，选定方案再更新[架构](ARCHITECTURE.md)和对应 [spec](RELEASING.md)。微信原文可读取或由用户补充后，再核对尚未覆盖的 DeepSeek 文章观点。
+长期约束归入[产品原则](PRINCIPLES.md)，选定方案再更新[架构](ARCHITECTURE.md)和对应 [spec](RELEASING.md)。
