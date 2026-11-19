@@ -110,6 +110,74 @@ test('实现、独立评审、人工确认分别推进状态，重复结果不�
   s.accept('owner', id);
   assert.equal(s.one('SELECT state FROM tasks WHERE id=?', id).state, 'done');
 });
+test('任务补充替换旧队列，普通成员不能修改同一房间的他人任务', (t) => {
+  const s = fixture(t),
+    id = task(s);
+  s.exec("INSERT INTO users VALUES('member','另一位成员')");
+  s.exec(
+    "INSERT INTO room_members(room_id,user_id,role) VALUES('general','member','member')",
+  );
+  assert.throws(() => s.supplement('member', id, '添加边界测试', 'one'), {
+    statusCode: 403,
+  });
+  const input = s.supplement('owner', id, '添加边界测试', 'one');
+  assert.deepEqual(s.supplement('owner', id, '添加边界测试', 'one'), input);
+  assert.throws(() => s.supplement('owner', id, '另一项要求', 'one'), {
+    statusCode: 409,
+  });
+  const run = s.claim('test');
+  assert.equal(run.task_version, 2);
+  assert.match(run.prompt, /添加边界测试/);
+  complete(s, run);
+  const next = s.claim('test');
+  assert.equal(next.phase, 'review');
+  assert.match(next.prompt, /添加边界测试/);
+  review(s, next);
+  assert.throws(() => s.accept('owner', id, 1), { statusCode: 409 });
+  assert.throws(() => s.accept('owner', id), { statusCode: 409 });
+  s.accept('owner', id, 2);
+});
+test('评审中保存补充，旧评审收尾后才排新版本并重新评审', (t) => {
+  const s = fixture(t),
+    id = task(s);
+  complete(s, s.claim('test'));
+  const previous = s.claim('test');
+  s.supplement('owner', id, '保持兼容旧配置', 'phone');
+  s.supplement('owner', id, '检查迁移日志', 'desktop');
+  assert.equal(s.snapshot('owner', 'general').tasks[0].pending_supplement, 1);
+  assert.equal(s.claim('test'), null);
+  review(s, previous);
+  assert.deepEqual(review(s, previous), { replayed: true });
+  assert.throws(() => s.accept('owner', id, 1), { statusCode: 409 });
+  const updated = s.claim('test');
+  assert.equal(updated.task_id, id);
+  assert.equal(updated.phase, 'execute');
+  assert.equal(updated.task_version, 2);
+  assert.match(updated.prompt, /保持兼容旧配置.*检查迁移日志/);
+  complete(s, updated);
+  const nextReview = s.claim('test');
+  assert.notEqual(nextReview.artifact_id, previous.artifact_id);
+  review(s, nextReview);
+  s.accept('owner', id, 2);
+});
+test('有补充时运行失联仍需人工核对，撤销授权阻止新版派发', (t) => {
+  const s = fixture(t),
+    id = task(s),
+    run = s.claim('test');
+  s.supplement('owner', id, '保留旧文件', 'phone');
+  s.exec('UPDATE runs SET lease_until=0 WHERE id=?', run.id);
+  s.recover();
+  assert.equal(s.claim('test'), null);
+  assert.throws(() => complete(s, run), { statusCode: 409 });
+  s.retry('owner', id);
+  const next = s.claim('test');
+  assert.equal(next.phase, 'execute');
+  assert.match(next.prompt, /保留旧文件/);
+  s.supplement('owner', id, '新增验证', 'desktop');
+  s.setGrant('owner', 'general', 'a', false);
+  assert.throws(() => complete(s, next), { statusCode: 409 });
+  assert.equal(s.claim('test'), null);
+});
 test('同幂等标识不同内容冲突，事务不产生第二次状态推进', (t) => {
   const s = fixture(t);
   task(s);
@@ -569,6 +637,30 @@ test('手机配对继承当前身份且一次有效，分享地址不使用 loca
   assert.equal(phone.json().me.id, 'owner');
   assert.equal(phone.json().share_origin, 'http://192.0.2.5:4317');
   assert.equal(store.one('SELECT count(*) AS n FROM users').n, 1);
+  store.addConnector('owner', 'test', 'test');
+  store.addAgent('owner', 'test', {
+    id: 'a',
+    name: '执行者',
+    provider: 'codex',
+    model: '',
+  });
+  const id = task(store, ''),
+    supplement = await app.inject({
+      method: 'POST',
+      url: `/api/tasks/${id}/supplements`,
+      headers: { cookie: `chatroom_session=${redeem.cookies[0].value}` },
+      payload: { text: '手机补充测试', key: 'pair-task-supplement' },
+    });
+  assert.equal(supplement.statusCode, 200);
+  const desktop = await app.inject({
+    url: '/api/rooms/general',
+    headers: { cookie },
+  });
+  const saved = desktop
+    .json()
+    .events.find((e: any) => e.seq === supplement.json().seq);
+  assert.equal(saved.task_id, id);
+  assert.equal(saved.payload.text, '手机补充测试');
   assert.equal(
     (
       await app.inject({

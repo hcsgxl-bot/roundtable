@@ -12,5 +12,6 @@
 | 如何借鉴持续工作与 Super-agent 原型？ | [原型参考与设计取舍](ALWAYS_ON_AGENT_REFERENCE.md) |
 | 能否复用上游、开源还有哪些边界？      | [开源与来源](OPEN_SOURCE.md)                       |
 | 每版如何写 spec、审阅与打 tag？       | [版本与发布](RELEASING.md)                         |
+| 核心模块的设计和验收在哪？            | [Spec 索引](specs/README.md)                       |
 
 开发与 Git 流程见 [贡献指南](../CONTRIBUTING.md)，信任边界见 [安全说明](../SECURITY.md)。具体改动在 PR 中说明；会改变长期原则或架构的改动，先更新对应文档，再实现。临时计划、实验流水和个人交接不放进核心设计文档。

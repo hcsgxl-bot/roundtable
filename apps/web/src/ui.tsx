@@ -67,8 +67,8 @@ export function Dialog({
   useEffect(() => {
     const el = ref.current;
     el?.showModal();
-    el?.querySelector<HTMLInputElement>(
-      'input:not([readonly]):not([type="checkbox"])',
+    el?.querySelector<HTMLElement>(
+      'input:not([readonly]):not([type="checkbox"]), textarea',
     )?.focus();
     return () => el?.close();
   }, []);

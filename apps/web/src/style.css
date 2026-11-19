@@ -860,7 +860,8 @@ svg {
   font-size: 13px;
   margin: 12px 0 8px;
 }
-.modal input:not([type='checkbox']) {
+.modal input:not([type='checkbox']),
+.modal textarea {
   width: 100%;
 }
 .modal pre {

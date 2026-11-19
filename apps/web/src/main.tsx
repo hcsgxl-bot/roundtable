@@ -242,10 +242,27 @@ function App() {
       await post(`/tasks/${task.id}/actions`, {
         action: kind,
         ...(kind === 'retry' ? { confirmed: true } : {}),
+        ...(kind === 'accept' ? { version: task.version } : {}),
       });
       await load();
     } catch (e) {
       setError((e as Error).message);
+    }
+  }
+  async function saveSupplement(event: React.FormEvent) {
+    event.preventDefault();
+    if (modal.busy || !modal.text.trim()) return;
+    const pending = modal;
+    setModal({ ...pending, busy: true, error: '' });
+    try {
+      await post(`/tasks/${encodeURIComponent(pending.taskId)}/supplements`, {
+        text: pending.text.trim(),
+        key: pending.key,
+      });
+      setModal(null);
+      await load();
+    } catch (e) {
+      setModal({ ...pending, busy: false, error: (e as Error).message });
     }
   }
   async function showArtifact(id: string) {
@@ -541,13 +558,16 @@ function App() {
                   </div>
                 );
               const review = e.payload.review;
-              const content = review
-                ? review.verdict === 'pass'
-                  ? '评审通过，等待人工确认。'
-                  : review.findings?.join('\n') || '评审需要人工核对。'
-                : isProgress
-                  ? '已接到任务 · 工作中…'
-                  : e.payload.text || '';
+              const content =
+                e.payload.superseded && review
+                  ? '上一版本评审已结束。'
+                  : review
+                    ? review.verdict === 'pass'
+                      ? '评审通过。'
+                      : review.findings?.join('\n') || '评审需要人工核对。'
+                    : isProgress
+                      ? '已接到任务 · 工作中…'
+                      : e.payload.text || '';
               return (
                 <article
                   className={'message ' + (isProgress ? 'progress' : '')}
@@ -580,6 +600,12 @@ function App() {
                         {e.payload.reviewer_id &&
                           ` · ${nameOf(s, e.payload.reviewer_id)} 独立评审`}
                       </div>
+                    )}
+                    {e.type === 'task.supplemented' && (
+                      <div className="dispatch-label">补充要求</div>
+                    )}
+                    {e.payload.superseded && (
+                      <div className="dispatch-label">上一任务版本</div>
                     )}
                     <div
                       className={
@@ -776,12 +802,7 @@ function App() {
               ].map(([phase, label], i) => {
                 const completed =
                   phase === 'execute'
-                    ? s.runs.some(
-                        (r: any) =>
-                          r.task_id === task.id &&
-                          r.phase === 'execute' &&
-                          r.state === 'succeeded',
-                      )
+                    ? !!task.artifact_id
                     : phase === 'review'
                       ? !!task.reviewer_id &&
                         ['awaiting_acceptance', 'done'].includes(task.state)
@@ -808,6 +829,9 @@ function App() {
                 返工 {task.round} / {task.max_rounds} 轮
               </p>
             )}
+            {task.pending_supplement ? (
+              <p className="round">补充已保存 · 当前阶段结束后继续</p>
+            ) : null}
             {task.artifact_id && (
               <button
                 className="secondary full"
@@ -832,6 +856,24 @@ function App() {
                 核对后重试
               </button>
             )}
+            {!s.room.archived &&
+              (task.requester_id === s.me.id || s.role === 'owner') &&
+              !['done', 'cancelled', 'needs_human'].includes(task.state) && (
+                <button
+                  className="secondary full"
+                  onClick={() =>
+                    setModal({
+                      type: 'supplement',
+                      title: '补充要求',
+                      taskId: task.id,
+                      text: '',
+                      key: requestId(),
+                    })
+                  }
+                >
+                  补充要求
+                </button>
+              )}
             {!['done', 'cancelled'].includes(task.state) && (
               <button
                 className="stop full"
@@ -907,6 +949,40 @@ function App() {
                   disabled={modal.busy || !modal.name.trim()}
                 >
                   {modal.busy ? '保存中…' : modal.room ? '保存' : '创建项目'}
+                </button>
+              </div>
+            </form>
+          ) : modal.type === 'supplement' ? (
+            <form onSubmit={saveSupplement}>
+              <textarea
+                aria-label="补充要求"
+                autoFocus
+                rows={4}
+                maxLength={4000}
+                value={modal.text}
+                disabled={modal.busy}
+                onChange={(e) =>
+                  setModal({ ...modal, text: e.target.value, key: requestId() })
+                }
+              />
+              {modal.error && (
+                <p className="failure" role="alert">
+                  {modal.error}
+                </p>
+              )}
+              <div className="dialog-actions">
+                <button
+                  type="button"
+                  disabled={modal.busy}
+                  onClick={() => setModal(null)}
+                >
+                  取消
+                </button>
+                <button
+                  className="primary"
+                  disabled={modal.busy || !modal.text.trim()}
+                >
+                  {modal.busy ? '保存中…' : '保存'}
                 </button>
               </div>
             </form>

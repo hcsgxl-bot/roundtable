@@ -33,6 +33,7 @@ export class Store {
       CREATE TABLE IF NOT EXISTS artifacts(id TEXT PRIMARY KEY,task_id TEXT REFERENCES tasks(id),run_id TEXT REFERENCES runs(id),sha256 TEXT NOT NULL,path TEXT NOT NULL,kind TEXT NOT NULL,base_commit TEXT,head_commit TEXT);
       CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT,room_id TEXT REFERENCES rooms(id),actor_id TEXT NOT NULL,task_id TEXT,run_id TEXT,type TEXT NOT NULL,payload TEXT NOT NULL,event_key TEXT UNIQUE,payload_hash TEXT,created_at INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS events_room_seq ON events(room_id,seq);
+      CREATE INDEX IF NOT EXISTS task_supplements ON events(task_id,seq) WHERE type='task.supplemented';
       CREATE INDEX IF NOT EXISTS runs_queue ON runs(connector_id,state,created_at);
       `);
     // Additive migration: preserve existing rooms, tasks, events and grants.
@@ -425,7 +426,11 @@ export class Store {
         state: r.activity === 2 ? 'running' : 'queued',
       })),
       tasks: this.all(
-        'SELECT * FROM tasks WHERE room_id=? ORDER BY created_at DESC LIMIT 100',
+        `SELECT t.*, EXISTS (
+          SELECT 1 FROM events e JOIN runs r ON r.id=e.run_id
+          WHERE e.task_id=t.id AND e.type='task.supplemented' AND r.state='running'
+        ) AS pending_supplement
+        FROM tasks t WHERE t.room_id=? ORDER BY t.created_at DESC LIMIT 100`,
         room,
       ),
       runs: this.all(
@@ -596,6 +601,87 @@ export class Store {
         fingerprint,
       );
       return { seq, task_ids: taskIds, mode: plan.mode, replayed: false };
+    });
+  }
+  private taskSupplements(taskId: string): string[] {
+    return this.all(
+      "SELECT json_extract(payload,'$.text') AS text FROM events WHERE task_id=? AND type='task.supplemented' ORDER BY seq",
+      taskId,
+    ).map((event) => event.text);
+  }
+  private requirements(task: { id: string; prompt: string }) {
+    const additions = this.taskSupplements(task.id);
+    return additions.length
+      ? `${task.prompt}\n\n用户对本任务的补充要求（后列要求优先）：\n${JSON.stringify(additions)}`
+      : task.prompt;
+  }
+  private hasPendingRevision(taskId: string, runId: string) {
+    return !!this.one(
+      "SELECT 1 FROM events WHERE task_id=? AND type='task.supplemented' AND run_id=? LIMIT 1",
+      taskId,
+      runId,
+    );
+  }
+  // Call only under the task transaction, once no previous run is active.
+  private enqueueRevision(task: {
+    id: string;
+    agent_id: string;
+    prompt: string;
+  }) {
+    this.exec(
+      "UPDATE runs SET state='cancelled' WHERE task_id=? AND state='queued'",
+      task.id,
+    );
+    this.exec(
+      "UPDATE tasks SET version=version+1,state='queued',round=0,artifact_id=NULL WHERE id=?",
+      task.id,
+    );
+    this.enqueue(task.id, task.agent_id, 'execute', 0, this.requirements(task));
+  }
+  supplement(user: string, taskId: string, text: string, key: string) {
+    text = text.trim();
+    if (!text || text.length > 4000)
+      throw new AppError(400, '补充要求须为 1–4000 字');
+    return this.transaction(() => {
+      const task = this.one('SELECT * FROM tasks WHERE id=?', taskId);
+      if (!task) throw new AppError(404, '任务不存在');
+      this.member(user, task.room_id);
+      if (user !== task.requester_id) this.roomOwner(user, task.room_id);
+      const eventKey = `supplement:${user}:${key}`;
+      const fingerprint = hash(JSON.stringify({ taskId, text }));
+      const old = this.one('SELECT * FROM events WHERE event_key=?', eventKey);
+      if (old) {
+        if (old.payload_hash !== fingerprint)
+          throw new AppError(409, '同一个发送标识不能用于不同补充');
+        return { seq: old.seq };
+      }
+      if (['done', 'cancelled', 'needs_human'].includes(task.state))
+        throw new AppError(409, '当前状态无法补充要求');
+      this.canInvoke(task.requester_id, task.room_id, task.agent_id);
+      if (task.reviewer_id)
+        this.canInvoke(task.requester_id, task.room_id, task.reviewer_id);
+      const existingLength = this.taskSupplements(taskId).reduce(
+        (sum, addition) => sum + addition.length,
+        0,
+      );
+      if (existingLength + text.length > 20000)
+        throw new AppError(409, '补充要求已达上限，请另建任务');
+      const running = this.one(
+        "SELECT id FROM runs WHERE task_id=? AND state='running' LIMIT 1",
+        taskId,
+      );
+      const seq = this.emit(
+        task.room_id,
+        user,
+        'task.supplemented',
+        { text },
+        taskId,
+        running?.id,
+        eventKey,
+        fingerprint,
+      );
+      if (!running) this.enqueueRevision(task);
+      return { seq };
     });
   }
   enqueue(
@@ -780,7 +866,8 @@ export class Store {
         return { replayed: true };
       }
       const r = this.runCurrent(connector, runId, epoch),
-        task = this.one('SELECT * FROM tasks WHERE id=?', r.task_id);
+        task = this.one('SELECT * FROM tasks WHERE id=?', r.task_id),
+        superseded = this.hasPendingRevision(task.id, runId);
       let artifactId: string | undefined;
       if (r.phase === 'execute') {
         const content = result.artifact?.content || result.text;
@@ -824,13 +911,16 @@ export class Store {
           model: result.model,
           artifact_id: artifactId,
           review: result.review,
+          ...(superseded && { superseded: true }),
         },
         task.id,
         runId,
         eventKey,
         fingerprint,
       );
-      if (r.phase === 'execute') {
+      if (superseded) {
+        this.enqueueRevision(task);
+      } else if (r.phase === 'execute') {
         if (task.reviewer_id) {
           try {
             this.canInvoke(task.requester_id, task.room_id, task.reviewer_id);
@@ -839,7 +929,7 @@ export class Store {
               task.reviewer_id,
               'review',
               task.round,
-              task.prompt,
+              this.requirements(task),
               artifactId,
             );
             this.exec("UPDATE tasks SET state='reviewing' WHERE id=?", task.id);
@@ -902,7 +992,7 @@ export class Store {
               task.agent_id,
               'execute',
               task.round + 1,
-              `${task.prompt}\n\n独立评审提出以下修改：\n${review.findings.join('\n')}`,
+              `${this.requirements(task)}\n\n独立评审提出以下修改：\n${review.findings.join('\n')}`,
             );
           } catch {
             this.exec(
@@ -962,13 +1052,19 @@ export class Store {
     };
     return wrap ? this.transaction(fn) : fn();
   }
-  accept(user: string, taskId: string) {
+  accept(user: string, taskId: string, expectedVersion?: number) {
     this.transaction(() => {
       const t = this.one('SELECT * FROM tasks WHERE id=?', taskId);
       if (!t) throw new AppError(404, '任务不存在');
       this.member(user, t.room_id);
       if (t.state !== 'awaiting_acceptance')
         throw new AppError(409, '任务尚未等待人工确认');
+      if (
+        expectedVersion === undefined
+          ? this.taskSupplements(taskId).length > 0
+          : expectedVersion !== t.version
+      )
+        throw new AppError(409, '任务版本已更新，请查看当前交付物后再确认');
       this.exec("UPDATE tasks SET state='done' WHERE id=?", taskId);
       this.emit(
         t.room_id,
@@ -987,22 +1083,26 @@ export class Store {
       if (task.state !== 'needs_human')
         throw new AppError(409, '只有需要人工处理的任务可以重试');
       const previous = this.one(
-        'SELECT * FROM runs WHERE task_id=? ORDER BY created_at DESC,id DESC LIMIT 1',
+        'SELECT * FROM runs WHERE task_id=? ORDER BY created_at DESC,rowid DESC LIMIT 1',
         taskId,
       );
-      this.exec(
-        'UPDATE tasks SET version=version+1,state=? WHERE id=?',
-        previous.phase === 'review' ? 'reviewing' : 'queued',
-        taskId,
-      );
-      this.enqueue(
-        taskId,
-        previous.agent_id,
-        previous.phase,
-        task.round,
-        previous.prompt,
-        previous.artifact_id,
-      );
+      if (this.hasPendingRevision(taskId, previous.id)) {
+        this.enqueueRevision(task);
+      } else {
+        this.exec(
+          'UPDATE tasks SET version=version+1,state=? WHERE id=?',
+          previous.phase === 'review' ? 'reviewing' : 'queued',
+          taskId,
+        );
+        this.enqueue(
+          taskId,
+          previous.agent_id,
+          previous.phase,
+          task.round,
+          previous.prompt,
+          previous.artifact_id,
+        );
+      }
       this.emit(
         task.room_id,
         user,

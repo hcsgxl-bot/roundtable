@@ -260,12 +260,27 @@ export async function buildServer(
     },
   );
   app.post(
+    '/api/tasks/:task/supplements',
+    {
+      schema: bodySchema({ text: { ...text, maxLength: 4000 }, key: str }, [
+        'text',
+        'key',
+      ]),
+    },
+    async (req) => {
+      const { task } = req.params as { task: string };
+      const { text, key } = req.body as { text: string; key: string };
+      return store.supplement(user(req), task, text, key);
+    },
+  );
+  app.post(
     '/api/tasks/:task/actions',
     {
       schema: bodySchema(
         {
           action: { type: 'string', enum: ['stop', 'accept', 'retry'] },
           confirmed: { type: 'boolean' },
+          version: { type: 'integer', minimum: 1 },
         },
         ['action'],
       ),
@@ -275,7 +290,7 @@ export async function buildServer(
         task = (req.params as any).task,
         b = req.body as any;
       if (b.action === 'stop') store.stopTask(u, task);
-      else if (b.action === 'accept') store.accept(u, task);
+      else if (b.action === 'accept') store.accept(u, task, b.version);
       else {
         if (!b.confirmed) throw new AppError(400, '请先核对上次执行的副作用');
         store.retry(u, task);
