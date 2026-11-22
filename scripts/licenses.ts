@@ -7,6 +7,7 @@ export const frontendPackages = [
   'react-dom',
   'scheduler',
   'qrcode-generator',
+  'markdown-to-jsx',
 ];
 export function frontendLicenses() {
   return frontendPackages

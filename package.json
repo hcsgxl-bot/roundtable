@@ -1,6 +1,6 @@
 {
   "name": "agent-chatroom",
-  "version": "0.1.0-alpha.3",
+  "version": "0.1.0-alpha.4",
   "private": true,
   "type": "module",
   "engines": {
@@ -30,6 +30,7 @@
     "@fastify/cookie": "^11.0.0",
     "@fastify/static": "^10.1.11",
     "fastify": "^5.0.0",
+    "markdown-to-jsx": "^9.10.6",
     "qrcode-generator": "^2.0.4",
     "react": "^19.2.0",
     "react-dom": "^19.2.0"

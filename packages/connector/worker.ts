@@ -98,7 +98,13 @@ export class Worker {
         },
       );
       const entry = {
-          run: { ...run, attachments: undefined },
+          run: {
+            ...run,
+            attachments: undefined,
+            context: undefined,
+            cold_context: undefined,
+            handoff_source: undefined,
+          },
           result,
           key: `${run.id}:${run.epoch}`,
         },

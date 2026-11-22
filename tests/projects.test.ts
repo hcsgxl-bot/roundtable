@@ -162,7 +162,7 @@ test('原数据库升级后保留工作室、成员和记录，迁移可重复�
   assert.equal(s.snapshot('owner', 'general').room.name, '原工作室');
   assert.equal(s.snapshot('owner', 'general').room.project_key, 'sandbox');
   assert.equal(s.snapshot('owner', 'general').events[0].payload.text, '旧记录');
-  assert.equal(s.one('PRAGMA user_version').user_version, 3);
+  assert.equal(s.one('PRAGMA user_version').user_version, 4);
 });
 test('项目 API 使用服务端目录绑定，新增目录随本机执行端重启恢复', async (t) => {
   const dir = temp(t);

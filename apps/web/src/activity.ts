@@ -26,6 +26,19 @@ export function conversationEvents<T extends Event>(events: T[], runs: Run[]) {
   });
 }
 
+export function latestRunProgress(
+  events: (Event & { payload: { text?: string } })[],
+) {
+  const latest = new Map<string, string>();
+  for (const event of events) {
+    if (!event.run_id) continue;
+    if (event.type === 'run.started') latest.delete(event.run_id);
+    if (event.type === 'run.progress' && event.payload.text?.trim())
+      latest.set(event.run_id, event.payload.text.trim());
+  }
+  return latest;
+}
+
 export function agentActivity(
   agent: { id: string; active: number; last_seen: number },
   runs: Run[],

@@ -1,4 +1,4 @@
-export type Phase = 'execute' | 'review' | 'notify';
+export type Phase = 'execute' | 'review' | 'notify' | 'handoff';
 export type TaskState =
   | 'queued'
   | 'implementing'
@@ -31,6 +31,15 @@ export type RunRequest = {
   artifact_id?: string;
   result?: string;
   context?: { actor: string; text: string }[];
+  handoff_source?: {
+    seq: number;
+    from: string;
+    artifact_id: string;
+    text: string;
+  };
+  session_protocol?: 1;
+  previous_run?: string;
+  cold_context?: RunRequest['context'];
   agent_handle?: string;
   roster?: string[];
   notify_handle?: string;
@@ -42,6 +51,8 @@ export const maxAttachmentBytes = 4 * 1024 * 1024;
 export const maxAttachments = 4;
 export type RunResult = {
   text: string;
+  sessionRenewed?: boolean;
+  cacheReadTokens?: number;
   sessionId?: string;
   model?: string;
   artifact?: {

@@ -6,6 +6,6 @@
 | ---------- | --------------------------------------------------------------------------------------------------------------------- |
 | Chatroom   | [项目输入与顺序通知](0.1.0-alpha.3.md)，[任务续接](chatroom-task-continuation.md)，[首版房间与派发](0.1.0-alpha.1.md) |
 | 跨端       | [同一身份与任务](cross-device.md)                                                                                     |
-| Agent 接入 | [当前 Connector 边界](../ARCHITECTURE.md#扩展边界)                                                                    |
+| Agent 接入 | [持久执行会话](agent-sessions.md)、[当前 Connector 边界](../ARCHITECTURE.md#扩展边界)                                 |
 
-当前桌面项目输入与协作契约见 [0.1.0-alpha.3](0.1.0-alpha.3.md)。历史版本契约见 [0.1.0-alpha.1](0.1.0-alpha.1.md) 和 [0.1.0-alpha.2](0.1.0-alpha.2.md)。新版本沿用[模板](TEMPLATE.md)。
+当前版本见 [0.1.0-alpha.4](0.1.0-alpha.4.md)。前一版桌面项目输入与协作契约见 [0.1.0-alpha.3](0.1.0-alpha.3.md)。历史版本契约见 [0.1.0-alpha.1](0.1.0-alpha.1.md) 和 [0.1.0-alpha.2](0.1.0-alpha.2.md)。新版本沿用[模板](TEMPLATE.md)。

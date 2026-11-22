@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { agentActivity, conversationEvents } from '../apps/web/src/activity.ts';
+import {
+  agentActivity,
+  conversationEvents,
+  latestRunProgress,
+} from '../apps/web/src/activity.ts';
 
 test('one working entry becomes the actual result, without replaying transport/tool chatter', () => {
   const runs = [{ id: 'r', agent_id: 'a', state: 'running' }];
@@ -25,6 +29,18 @@ test('one working entry becomes the actual result, without replaying transport/t
   assert.deepEqual(
     conversationEvents(events, runs).map((e) => e.seq),
     [1, 5],
+  );
+  assert.equal(
+    latestRunProgress(
+      events.slice(0, 4).map((e) => ({ ...e, payload: e.payload || {} })),
+    ).get('r'),
+    '正在使用 Write',
+  );
+  assert.equal(
+    latestRunProgress(
+      events.map((e) => ({ ...e, payload: e.payload || {} })),
+    ).has('r'),
+    false,
   );
   assert.deepEqual(
     conversationEvents(

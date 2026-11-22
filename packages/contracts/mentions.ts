@@ -120,6 +120,7 @@ export function dispatchPlan(text: string, agents: MentionAgent[]) {
   let error = '',
     reviewerId: string | undefined,
     notifyId: string | undefined,
+    handoff: string | undefined,
     executorIds = targets.map((a) => a.id);
   const masked = mentionText(text);
   const unfinished = [...masked.matchAll(/@(?=$|\s)/g)].some((match) =>
@@ -148,8 +149,20 @@ export function dispatchPlan(text: string, agents: MentionAgent[]) {
       /(?:通知|告知|告诉|转告|转发给|同步给|notify)\s*(?:(?:另一个|另一位)\s*(?:agent|成员)\s*)?$/i.test(
         between,
       );
-    return arrow || natural || notify
-      ? [{ executor: found[index - 1].agent!, reviewer: m.agent, notify }]
+    const instruction =
+      !natural &&
+      /(?:然后|之后|完成后|做完后)\s*(?:请|让|由|交给)\s*$/.test(between)
+        ? text.slice(m.end).trim()
+        : '';
+    return arrow || natural || notify || instruction
+      ? [
+          {
+            executor: found[index - 1].agent!,
+            reviewer: m.agent,
+            notify,
+            instruction,
+          },
+        ]
       : [];
   });
   if (negatedRelay) error = '请仅 @ 需要参与的成员';
@@ -171,8 +184,10 @@ export function dispatchPlan(text: string, agents: MentionAgent[]) {
       error = '接力评审需要一位执行者和另一位评审者；多人分别处理时请去掉箭头';
     else {
       executorIds = [flows[0].executor.id];
-      if (flows[0].notify) notifyId = flows[0].reviewer.id;
-      else reviewerId = flows[0].reviewer.id;
+      if (flows[0].instruction || flows[0].notify) {
+        notifyId = flows[0].reviewer.id;
+        handoff = flows[0].instruction || undefined;
+      } else reviewerId = flows[0].reviewer.id;
     }
   }
   const soleMention = found.find((m) => m.agent);
@@ -223,6 +238,7 @@ export function dispatchPlan(text: string, agents: MentionAgent[]) {
     executorIds,
     reviewerId,
     notifyId,
+    handoff,
     unknown,
     error,
   };

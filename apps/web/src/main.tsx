@@ -5,7 +5,13 @@ import { requestId, copyText } from './browser.ts';
 import qrcode from 'qrcode-generator';
 import type { FileInput } from '../../../packages/contracts/index.ts';
 import { Composer, MentionText } from './Composer.tsx';
-import { agentActivity, conversationEvents } from './activity.ts';
+import {
+  agentActivity,
+  conversationEvents,
+  latestRunProgress,
+} from './activity.ts';
+import { AgentMessage, CopyTextButton } from './AgentMessage.tsx';
+import { RunProgress } from './RunProgress.tsx';
 import { Projects } from './Projects.tsx';
 import { Dialog, Icon, ProjectMenu } from './ui.tsx';
 
@@ -30,13 +36,26 @@ const nameOf = (s: any, id: string) =>
     : s.agents.find((a: any) => a.id === id)?.name ||
       s.members.find((m: any) => m.id === id)?.name ||
       '成员';
+class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
+}
 async function api(path: string, options: any = {}) {
   const response = await fetch('/api' + path, {
     ...options,
     headers: { 'Content-Type': 'application/json', ...options.headers },
+  }).catch(() => {
+    throw new ApiError('暂时无法连接工作室', 0);
   });
-  const body = await response.json();
-  if (!response.ok) throw new Error(body.error || '请求失败');
+  const body = await response.json().catch(() => {
+    throw new ApiError('工作室响应异常', response.status);
+  });
+  if (!response.ok)
+    throw new ApiError(body.error || '请求失败', response.status);
   return body;
 }
 const post = (path: string, body: any) =>
@@ -74,6 +93,7 @@ function App() {
   const [snapshot, setSnapshot] = useState<any>(null),
     [error, setError] = useState(''),
     [loadError, setLoadError] = useState(''),
+    [streamInterrupted, setStreamInterrupted] = useState(false),
     [login, setLogin] = useState(false),
     [inviteInput, setInviteInput] = useState('');
   const [draftSeed, setDraftSeed] = useState<{
@@ -86,6 +106,9 @@ function App() {
     [mobilePanel, setMobilePanel] = useState(false);
   const bottom = useRef<HTMLDivElement>(null),
     refreshTimer = useRef<any>(null);
+  const events = snapshot
+    ? conversationEvents<any>(snapshot.events, snapshot.runs)
+    : [];
   async function load(preferred?: string) {
     const generation = ++loadGeneration.current;
     try {
@@ -128,7 +151,7 @@ function App() {
       if (generation !== loadGeneration.current) return;
       roomRef.current = loadedRoomRef.current;
       setLoadError(
-        (e as Error).message === 'Failed to fetch'
+        e instanceof ApiError && e.status === 0 && loadedRoomRef.current
           ? '暂时无法连接工作室，正在重试…'
           : (e as Error).message,
       );
@@ -147,27 +170,37 @@ function App() {
     setMobilePanel(false);
     await load(id);
   }
-  useEffect(() => {
-    (async () => {
-      const invitation = new URLSearchParams(location.search).get('invite');
-      try {
-        if (invitation) {
-          await post('/session/redeem', { token: invitation });
-          const url = new URL(location.href);
-          url.searchParams.delete('invite');
-          history.replaceState({}, '', url);
-        } else {
-          try {
-            await api('/rooms');
-          } catch {
-            await post('/session/local', {});
-          }
+  async function connect() {
+    const invitation = new URLSearchParams(location.search).get('invite');
+    try {
+      if (invitation) {
+        await post('/session/redeem', { token: invitation });
+        const url = new URL(location.href);
+        url.searchParams.delete('invite');
+        history.replaceState({}, '', url);
+      } else {
+        try {
+          await api('/rooms');
+        } catch (e) {
+          if (!(e instanceof ApiError) || e.status !== 401) throw e;
+          await post('/session/local', {});
         }
-        await load();
-      } catch {
-        setLogin(true);
       }
-    })();
+      await load();
+    } catch (e) {
+      if (
+        e instanceof ApiError &&
+        [400, 401, 403, 404, 410].includes(e.status)
+      ) {
+        if (invitation) setError(e.message);
+        setLogin(true);
+      } else {
+        setLoadError((e as Error).message);
+      }
+    }
+  }
+  useEffect(() => {
+    connect();
   }, []);
   useEffect(() => {
     if (!snapshot) return;
@@ -177,6 +210,18 @@ function App() {
         '/stream?after=' +
         (snapshot.events.at(-1)?.seq || 0),
     );
+    let interrupted = false;
+    setStreamInterrupted(false);
+    stream.onerror = () => {
+      interrupted = true;
+      setStreamInterrupted(true);
+    };
+    stream.onopen = () => {
+      if (!interrupted) return;
+      interrupted = false;
+      setStreamInterrupted(false);
+      load();
+    };
     stream.onmessage = () => {
       if (!refreshTimer.current)
         refreshTimer.current = setTimeout(() => {
@@ -194,7 +239,7 @@ function App() {
   }, [snapshot?.room.id]);
   useEffect(() => {
     bottom.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  }, [snapshot?.events.at(-1)?.seq]);
+  }, [snapshot?.room.id, events.at(-1)?.seq]);
   useEffect(() => {
     if (snapshot) document.title = snapshot.room.name + ' · 共作';
   }, [snapshot?.room.id, snapshot?.room.name]);
@@ -448,18 +493,63 @@ function App() {
       <div className="loading">
         <div className="brand-mark">共</div>
         {loadError || '加载中…'}
-        {loadError && <button onClick={() => load()}>重试</button>}
+        {loadError && <button onClick={connect}>重试</button>}
       </div>
     );
-  const s = snapshot,
-    task = s.tasks.find((t: any) => t.id === selected) || s.tasks[0];
+  const s = snapshot;
+  const tasks = new Map<string, any>(s.tasks.map((t: any) => [t.id, t]));
+  const task = tasks.get(selected) || s.tasks[0];
+  const progress = latestRunProgress(s.events);
+  const folderName = s.local_folder?.split(/[/\\]/).filter(Boolean).at(-1);
+  const localOwner = typeof s.local_folder === 'string';
+  function canSupplement(t: any) {
+    return (
+      !s.room.archived &&
+      (t.requester_id === s.me.id || s.role === 'owner') &&
+      !['cancelled', 'needs_human'].includes(t.state)
+    );
+  }
+  function openSupplement(t: any) {
+    setModal({
+      type: 'supplement',
+      title: '补充要求',
+      taskId: t.id,
+      text: '',
+      key: requestId(),
+    });
+  }
+  function taskLinks(id: string, label: string, showSupplement: boolean) {
+    const related = tasks.get(id);
+    if (!related) return null;
+    return (
+      <div className="task-links" key={id}>
+        <button
+          className="thread-link"
+          onClick={() => {
+            setSelected(id);
+            if (narrow) setMobilePanel(true);
+            else setDetails(true);
+          }}
+        >
+          {label} →
+        </button>
+        {showSupplement && canSupplement(related) && (
+          <button
+            className="thread-link"
+            onClick={() => openSupplement(related)}
+          >
+            补充要求
+          </button>
+        )}
+      </div>
+    );
+  }
   const inviteLink =
     (s.share_origin || location.origin) +
     '/?project=' +
     encodeURIComponent(s.room.id) +
     '&invite=' +
     (modal?.token || '');
-  const events = conversationEvents<any>(s.events, s.runs);
   return (
     <div className={'app-shell ' + (details ? '' : 'details-hidden')}>
       {navigation && (
@@ -521,12 +611,14 @@ function App() {
             <Icon name="menu" />
           </button>
           <h1 title={s.room.name}>{s.room.name}</h1>
+          {s.local_folder && (
+            <span className="project-folder" title={s.local_folder} dir="auto">
+              {folderName || s.local_folder}
+            </span>
+          )}
           <ProjectMenu
             name={s.room.name}
-            localOwner={
-              s.me.id === 'owner' &&
-              ['127.0.0.1', 'localhost'].includes(location.hostname)
-            }
+            localOwner={localOwner}
             owner={s.role === 'owner'}
             archived={!!s.room.archived}
             pinned={!!rooms.find((r) => r.id === s.room.id)?.pinned}
@@ -573,10 +665,10 @@ function App() {
                   : review
                     ? review.verdict === 'pass'
                       ? '评审通过。'
-                      : review.findings?.join('\n') || '评审需要人工核对。'
-                    : isProgress
-                      ? '已接到任务 · 工作中…'
-                      : e.payload.text || '';
+                      : review.findings
+                          ?.map((finding: string) => '- ' + finding)
+                          .join('\n') || '评审需要人工核对。'
+                    : e.payload.text || '';
               return (
                 <article
                   className={'message ' + (isProgress ? 'progress' : '')}
@@ -602,7 +694,15 @@ function App() {
                       {e.payload.model && (
                         <span className="model-label">{e.payload.model}</span>
                       )}
+                      {e.type === 'run.completed' && content.trim() && (
+                        <CopyTextButton text={content} label="复制回复" />
+                      )}
                     </div>
+                    {e.payload.session_renewed && (
+                      <div className="dispatch-label">
+                        已为该 Agent 开启新会话
+                      </div>
+                    )}
                     {e.type === 'task.created' && (
                       <div className="dispatch-label">
                         交给 {nameOf(s, e.payload.agent_id)}
@@ -623,7 +723,19 @@ function App() {
                       }
                       dir="auto"
                     >
-                      <MentionText text={content} agents={s.agents} />
+                      {isProgress ? (
+                        <RunProgress
+                          startedAt={e.created_at}
+                          phase={e.payload.phase}
+                          round={e.payload.round}
+                          latest={progress.get(e.run_id)}
+                        />
+                      ) : e.type === 'run.completed' &&
+                        !e.payload.superseded ? (
+                        <AgentMessage text={content} />
+                      ) : (
+                        <MentionText text={content} agents={s.agents} />
+                      )}
                     </div>
                     {e.payload.attachments?.map((f: any) => {
                       const url =
@@ -657,29 +769,23 @@ function App() {
                           <b>↗</b>
                         </button>
                       )}
-                    {e.task_id && !isProgress && (
-                      <button
-                        className="thread-link"
-                        onClick={() => {
-                          setSelected(e.task_id);
-                          setMobilePanel(true);
-                        }}
-                      >
-                        查看关联任务 →
-                      </button>
+                    {e.task_id &&
+                      taskLinks(
+                        e.task_id,
+                        '查看关联任务',
+                        isProgress ||
+                          e.type === 'task.created' ||
+                          (e.type === 'run.completed' &&
+                            e.payload.phase === 'execute' &&
+                            !e.payload.superseded),
+                      )}
+                    {e.payload.task_ids?.map((id: string, index: number) =>
+                      taskLinks(
+                        id,
+                        `${nameOf(s, e.payload.agent_ids[index])} 的任务`,
+                        true,
+                      ),
                     )}
-                    {e.payload.task_ids?.map((id: string, index: number) => (
-                      <button
-                        className="thread-link"
-                        key={id}
-                        onClick={() => {
-                          setSelected(id);
-                          setMobilePanel(true);
-                        }}
-                      >
-                        {nameOf(s, e.payload.agent_ids[index])} 的任务 →
-                      </button>
-                    ))}
                   </div>
                 </article>
               );
@@ -688,6 +794,11 @@ function App() {
           <div ref={bottom} />
         </div>
         <footer className="composer-area" inert={switching}>
+          {streamInterrupted && !loadError && (
+            <div className="connection-status" role="status">
+              实时连接中断，正在重连…
+            </div>
+          )}
           {(error || loadError) && (
             <div className="error-banner" role="alert">
               {error || loadError}
@@ -777,6 +888,26 @@ function App() {
                   <strong>{a.name}</strong>
                   <small>{a.model || '原生 CLI'}</small>
                 </div>
+                {a.owner_id === s.me.id && !s.room.archived && (
+                  <button
+                    className="thread-link"
+                    onClick={async () => {
+                      if (!confirm(`重置 ${a.name} 在当前项目的执行会话？`))
+                        return;
+                      try {
+                        await post(
+                          `/rooms/${encodeURIComponent(s.room.id)}/agents/${encodeURIComponent(a.id)}/reset-session`,
+                          {},
+                        );
+                        await load();
+                      } catch (e) {
+                        setError((e as Error).message);
+                      }
+                    }}
+                  >
+                    重置会话
+                  </button>
+                )}
                 <span
                   className={'activity-state ' + activity.kind}
                   title={
@@ -846,7 +977,10 @@ function App() {
               </div>
             )}
             {task.notify_id && (
-              <p className="round">完成后通知 {nameOf(s, task.notify_id)}</p>
+              <p className="round">
+                {task.handoff_prompt ? '完成后交给' : '完成后通知'}{' '}
+                {nameOf(s, task.notify_id)}
+              </p>
             )}
             {task.round > 0 && (
               <p className="round">
@@ -872,24 +1006,14 @@ function App() {
                 核对后重试
               </button>
             )}
-            {!s.room.archived &&
-              (task.requester_id === s.me.id || s.role === 'owner') &&
-              !['cancelled', 'needs_human'].includes(task.state) && (
-                <button
-                  className="secondary full"
-                  onClick={() =>
-                    setModal({
-                      type: 'supplement',
-                      title: '补充要求',
-                      taskId: task.id,
-                      text: '',
-                      key: requestId(),
-                    })
-                  }
-                >
-                  补充要求
-                </button>
-              )}
+            {canSupplement(task) && (
+              <button
+                className="secondary full"
+                onClick={() => openSupplement(task)}
+              >
+                补充要求
+              </button>
+            )}
             {!['done', 'cancelled'].includes(task.state) && (
               <button
                 className="stop full"
@@ -920,8 +1044,13 @@ function App() {
                     body: JSON.stringify({ path: editing.path }),
                   });
                   setModal(null);
+                  await load();
                 } catch (err) {
-                  setModal({ ...editing, error: (err as Error).message });
+                  setModal({
+                    ...editing,
+                    busy: false,
+                    error: (err as Error).message,
+                  });
                 }
               }}
             >
@@ -1002,7 +1131,7 @@ function App() {
                       />
                       <span>
                         {a.name}
-                        <small>{a.model || 'Codex'}</small>
+                        <small>{a.model || '原生 CLI'}</small>
                       </span>
                     </label>
                   ))}
@@ -1101,8 +1230,8 @@ function App() {
           ) : modal.type === 'connector' ? (
             <>
               <p>
-                Agent 在你自己的机器运行。接入后，本房间成员可以派发 sandbox
-                项目任务；模型订阅凭据不会上传。
+                Agent
+                在你自己的机器运行。接入并授权后，房间成员可派发当前项目的任务。
               </p>
               {modal.content ? (
                 <>

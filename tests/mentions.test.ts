@@ -212,12 +212,8 @@ test('普通消息不触发 Agent，新阶段包含同房间已有回复以理�
       (m: any) => m.actor === 'Codex' && m.text === '建议保留边界检查',
     ),
   );
-  assert.equal(
-    s
-      .events('owner', 'general', 0)
-      .find((e) => e.run_id === next.id && e.type === 'run.started').payload
-      .context.length,
-    next.context.length,
+  assert.ok(
+    !next.context.some((m: any) => m.text.includes('@Claude 看看刚才的建议')),
   );
   assert.equal(
     s.one('SELECT state FROM tasks WHERE id=?', first.task_ids[0]).state,

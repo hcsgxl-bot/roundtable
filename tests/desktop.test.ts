@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { buildServer } from '../apps/server/index.ts';
 import { dispatchPlan } from '../packages/contracts/mentions.ts';
 import { decodeFiles } from '../apps/server/uploads.ts';
+import { providerProgress } from '../packages/connector/provider.ts';
 const agents = [
   { id: 'codex', name: 'Codex', provider: 'codex', model: '' },
   { id: 'claude', name: 'Claude Code', provider: 'claude', model: '' },
@@ -52,6 +53,37 @@ test('顺序通知支持具名交接、唯一同伴和截图中的自然语言',
     'broadcast',
   );
 });
+test('原生执行进度只发布动作类型，省略命令、路径和模型文本', () => {
+  assert.equal(
+    providerProgress('codex', {
+      type: 'item.started',
+      item: { type: 'command_execution', command: 'cat private.txt' },
+    }),
+    '正在运行命令',
+  );
+  assert.equal(
+    providerProgress('claude', {
+      type: 'assistant',
+      message: {
+        content: [
+          {
+            type: 'tool_use',
+            name: 'Write',
+            input: { file_path: 'private.txt' },
+          },
+        ],
+      },
+    }),
+    '正在更新文件',
+  );
+  assert.equal(
+    providerProgress('codex', {
+      type: 'item.completed',
+      item: { type: 'reasoning', text: '模型内部文本' },
+    }),
+    '',
+  );
+});
 test('通知原文在成功后投递一次；故障和撤权阻断交接', async (t) => {
   const { store: s } = await fixture(t);
   const submit = (key: string) =>
@@ -64,11 +96,11 @@ test('通知原文在成功后投递一次；故障和撤权阻断交接', async
   const result = { text: '只读检查完成 @Codex' };
   s.finish('c', run.id, run.epoch, result, 'one');
   s.finish('c', run.id, run.epoch, result, 'one');
-  const notice = s.claim('c');
-  assert.equal(notice.phase, 'notify');
-  assert.equal(notice.agent_id, 'claude');
-  assert.equal(JSON.parse(notice.prompt).result, result.text);
-  s.finish('c', notice.id, notice.epoch, { text: '收到 @Codex' }, 'two');
+  assert.equal(
+    s.events('owner', 'general', 0).filter((e) => e.type === 'task.notified')
+      .length,
+    1,
+  );
   assert.equal(s.claim('c'), null);
   assert.equal(s.one('SELECT state FROM tasks WHERE id=?', task).state, 'done');
   submit('2');
@@ -201,6 +233,24 @@ test('新建和更换工作目录使用已有目录，拒绝远程改绑，重�
   const dir = join(root, 'another');
   mkdirSync(dir);
   assert.equal((await put(dir)).statusCode, 200);
+  const snapshot = (remoteAddress?: string, requestHeaders = headers) =>
+    app.inject({
+      url: '/api/rooms/general',
+      headers: requestHeaders,
+      remoteAddress,
+    });
+  assert.equal((await snapshot()).json().local_folder, dir);
+  assert.equal((await snapshot('192.168.3.10')).json().local_folder, undefined);
+  const member = s.redeem(s.invite('owner', 'general', '成员'));
+  assert.equal(
+    (
+      await snapshot('127.0.0.1', {
+        ...headers,
+        cookie: `chatroom_session=${member.token}`,
+      })
+    ).json().local_folder,
+    undefined,
+  );
   s.dispatch('owner', 'general', '@Codex 工作', 'sandbox', 'pending');
   assert.equal((await put(root)).statusCode, 409);
   // Start a second server with no providers to verify the persisted worker mapping.

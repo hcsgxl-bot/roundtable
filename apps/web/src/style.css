@@ -321,6 +321,15 @@ svg {
   white-space: nowrap;
   min-width: 0;
 }
+.project-folder {
+  max-width: 30%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: 11px;
+}
 .details-toggle {
   margin-left: auto;
 }
@@ -422,6 +431,93 @@ svg {
   line-height: 1.8;
   direction: auto;
 }
+.agent-markdown {
+  white-space: normal;
+  overflow-x: auto;
+}
+.agent-markdown > :first-child {
+  margin-top: 0;
+}
+.agent-markdown > :last-child {
+  margin-bottom: 0;
+}
+.agent-markdown :is(h1, h2, h3, h4, h5, h6) {
+  margin: 1em 0 0.25em;
+  font-size: 1em;
+  line-height: 1.4;
+}
+.agent-markdown :is(h1, h2) {
+  font-size: 1.15em;
+}
+.agent-markdown :is(p, ul, ol, blockquote) {
+  margin: 0.6em 0;
+}
+.agent-markdown :is(ul, ol) {
+  padding-inline-start: 1.5em;
+}
+.agent-markdown blockquote {
+  border-inline-start: 2px solid var(--line);
+  padding-inline-start: 0.8em;
+  color: var(--muted);
+}
+.agent-markdown a[href] {
+  color: var(--ink);
+  text-decoration: underline;
+  text-underline-offset: 0.17em;
+}
+.agent-markdown table {
+  border-collapse: collapse;
+  font-size: 0.92em;
+}
+.agent-markdown :is(th, td) {
+  border: 1px solid var(--line);
+  padding: 4px 8px;
+}
+.agent-markdown th {
+  background: var(--panel);
+}
+.agent-markdown :not(pre) > code {
+  padding: 0.12em 0.3em;
+  border-radius: 4px;
+  background: var(--hover);
+}
+.code-block {
+  margin: 0.65em 0;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.code-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 8px 2px 12px;
+  color: var(--muted);
+  font-size: 11px;
+  border-bottom: 1px solid var(--line);
+}
+.copy-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-inline-start: auto;
+  color: var(--muted);
+}
+.model-label + .copy-action {
+  margin-inline-start: 0;
+}
+.copy-action button {
+  min-height: 32px;
+  white-space: nowrap;
+  font-size: 11px;
+}
+.code-block pre {
+  margin: 0;
+  padding: 10px 12px;
+  overflow-x: auto;
+  tab-size: 4;
+  font-size: 12px;
+}
 .dispatch-label {
   font-size: 11px;
   color: var(--muted);
@@ -435,6 +531,22 @@ svg {
 }
 .progress .message-heading {
   margin-bottom: 4px;
+}
+.run-elapsed {
+  font-variant-numeric: tabular-nums;
+}
+.latest-progress summary {
+  width: fit-content;
+  cursor: pointer;
+}
+.latest-progress div {
+  margin-top: 4px;
+  padding-inline-start: 10px;
+  border-inline-start: 1px solid var(--line);
+}
+.task-links {
+  display: flex;
+  flex-wrap: wrap;
 }
 .thread-link {
   display: inline-block;
@@ -508,7 +620,6 @@ svg {
 .composer-bottom {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 8px;
 }
 .attach-button {
@@ -518,11 +629,19 @@ svg {
   display: grid;
   place-items: center;
 }
-.composer-bottom .send-button {
+.send-shortcut {
   margin-left: auto;
+  color: var(--muted);
+  font: inherit;
+  font-size: 11px;
 }
-.composer-bottom {
-  justify-content: flex-start;
+@media (hover: none) {
+  .send-shortcut {
+    display: none;
+  }
+  .composer-bottom .send-button {
+    margin-left: auto;
+  }
 }
 .attached-files {
   display: flex;
@@ -640,6 +759,7 @@ svg {
   line-height: 1.6;
   margin: 4px;
   overflow-wrap: anywhere;
+  color: var(--muted);
 }
 .dispatch-preview.invalid {
   color: var(--danger);
@@ -658,6 +778,11 @@ svg {
 .error-banner button {
   margin-left: auto;
   font-size: 16px;
+}
+.connection-status {
+  color: var(--muted);
+  font-size: 12px;
+  margin-bottom: 8px;
 }
 .archive-banner {
   display: flex;

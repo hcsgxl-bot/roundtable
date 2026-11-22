@@ -94,13 +94,15 @@ export async function buildServer(
   const str = { type: 'string', minLength: 1, maxLength: 200 },
     text = { type: 'string', minLength: 1, maxLength: 20000 };
   app.get('/api/health', async () => ({ ok: true, storage: 'sqlite' }));
-  function requireLocal(req: any) {
+  function isLocal(req: any) {
     const host = (req.headers.host || '').split(':')[0];
-    if (
-      !['127.0.0.1', '::1'].includes(req.ip) ||
-      !['127.0.0.1', 'localhost'].includes(host)
-    )
-      throw new AppError(403, '远程设备请使用邀请登录');
+    return (
+      ['127.0.0.1', '::1'].includes(req.ip) &&
+      ['127.0.0.1', 'localhost'].includes(host)
+    );
+  }
+  function requireLocal(req: any) {
+    if (!isLocal(req)) throw new AppError(403, '远程设备请使用邀请登录');
   }
   app.post('/api/session/local', async (req, reply) => {
     requireLocal(req);
@@ -173,17 +175,19 @@ export async function buildServer(
     store.roomOwner('owner', room);
     return store.one('SELECT * FROM rooms WHERE id=?', room);
   }
+  function projectFolder(projectKey: string) {
+    return (
+      store.one(
+        'SELECT path FROM local_folders WHERE project_key=?',
+        projectKey,
+      )?.path ||
+      worker?.projects[projectKey] ||
+      ''
+    );
+  }
   app.get('/api/rooms/:room/folder', async (req) => {
     const room = localProject(req);
-    return {
-      path:
-        store.one(
-          'SELECT path FROM local_folders WHERE project_key=?',
-          room.project_key,
-        )?.path ||
-        worker?.projects[room.project_key] ||
-        '',
-    };
+    return { path: projectFolder(room.project_key) };
   });
   app.put(
     '/api/rooms/:room/folder',
@@ -223,12 +227,18 @@ export async function buildServer(
         )
       )
         throw new AppError(409, '该目录已绑定其他项目');
-      store.exec(
-        'INSERT INTO local_folders VALUES(?,?,?) ON CONFLICT(project_key) DO UPDATE SET path=excluded.path,changed_at=excluded.changed_at',
-        room.project_key,
-        path,
-        Date.now(),
-      );
+      store.transaction(() => {
+        store.exec(
+          'INSERT INTO local_folders VALUES(?,?,?) ON CONFLICT(project_key) DO UPDATE SET path=excluded.path,changed_at=excluded.changed_at',
+          room.project_key,
+          path,
+          Date.now(),
+        );
+        store.exec(
+          "DELETE FROM agent_sessions WHERE room_id=? AND agent_id IN (SELECT id FROM agents WHERE connector_id='local')",
+          room.id,
+        );
+      });
       if (worker) worker.projects[room.project_key] = path;
       return { path };
     },
@@ -302,10 +312,19 @@ export async function buildServer(
       return { ok: true };
     },
   );
-  app.get('/api/rooms/:room', async (req) => ({
-    ...store.snapshot(user(req), (req.params as any).room),
-    share_origin: shareOrigin,
-  }));
+  app.get('/api/rooms/:room', async (req) => {
+    const identity = user(req);
+    const snapshot = store.snapshot(identity, (req.params as any).room);
+    return {
+      ...snapshot,
+      share_origin: shareOrigin,
+      ...(identity === 'owner' &&
+        snapshot.role === 'owner' &&
+        isLocal(req) && {
+          local_folder: projectFolder(snapshot.room.project_key),
+        }),
+    };
+  });
   app.post(
     '/api/rooms/:room/invites',
     { schema: bodySchema({ name: str }, ['name']) },
@@ -549,6 +568,7 @@ export async function buildServer(
     store.claim(
       connector(req).connector_id,
       (req.body as any)?.projectInputs === true,
+      (req.body as any)?.sessions === true,
     ),
   );
   app.get('/api/connector/runs/:run', async (req) => {
@@ -572,12 +592,18 @@ export async function buildServer(
     if (!r) throw new AppError(403, '产物不属于这个连接器的活跃任务');
     return store.artifact(r.requester_id, a);
   });
+  app.post('/api/rooms/:room/agents/:agent/reset-session', async (req) => {
+    const { room, agent } = req.params as { room: string; agent: string };
+    return store.resetSession(user(req), room, agent);
+  });
   const resultSchema = {
     type: 'object',
     additionalProperties: false,
     required: ['text'],
     properties: {
       text: { type: 'string', maxLength: 60000 },
+      sessionRenewed: { type: 'boolean' },
+      cacheReadTokens: { type: 'integer', minimum: 0 },
       sessionId: str,
       model: { type: 'string', maxLength: 200 },
       artifact: {

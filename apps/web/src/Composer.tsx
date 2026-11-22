@@ -91,6 +91,9 @@ export function Composer({
     plan = useMemo(() => dispatchPlan(text, agents), [text, agents]),
     query = mentionQuery(text, caret),
     queryKey = `${text}:${caret}`;
+  const executors = plan.targets.filter((a) => plan.executorIds.includes(a.id));
+  const reviewer = plan.targets.find((a) => a.id === plan.reviewerId);
+  const recipient = plan.targets.find((a) => a.id === plan.notifyId);
   const candidates =
     query && dismissed !== queryKey
       ? handles
@@ -313,6 +316,15 @@ export function Composer({
           {plan.error}
         </div>
       )}
+      {!plan.error && (reviewer || recipient || executors.length > 1) && (
+        <div className="dispatch-preview" aria-label="派发预览">
+          {reviewer
+            ? `@${executors[0].handle} 执行 → @${reviewer.handle} 评审`
+            : recipient
+              ? `@${executors[0].handle} 执行后${plan.handoff ? '交给' : '通知'} @${recipient.handle}`
+              : `${executors.map((a) => '@' + a.handle).join('、')} 分别执行`}
+        </div>
+      )}
       {!!files.length && (
         <div className="attached-files">
           {files.map((f, i) => (
@@ -367,8 +379,11 @@ export function Composer({
         >
           @
         </button>
+        <kbd className="send-shortcut">Ctrl / ⌘ + Enter</kbd>
         <button
           className="send-button"
+          title="Ctrl 或 ⌘ + Enter 发送"
+          aria-keyshortcuts="Control+Enter Meta+Enter"
           disabled={sending || (!text.trim() && !files.length) || !!plan.error}
           onClick={send}
         >

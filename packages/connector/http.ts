@@ -43,7 +43,7 @@ export function httpConnector(
     return data;
   }
   const transport: Transport = {
-    claim: () => request('/claim', { projectInputs: true }),
+    claim: () => request('/claim', { projectInputs: true, sessions: true }),
     current: async (r) => {
       const status = await request(`/runs/${encodeURIComponent(r.id)}`);
       return status.state === 'running' && status.epoch === r.epoch;
@@ -62,7 +62,14 @@ export function httpConnector(
         epoch: r.epoch,
         type: 'completed',
         key,
-        result,
+        result:
+          r.session_protocol === 1
+            ? result
+            : {
+                ...result,
+                cacheReadTokens: undefined,
+                sessionRenewed: undefined,
+              },
       }),
     fail: (r, text) =>
       request(`/runs/${encodeURIComponent(r.id)}/events`, {

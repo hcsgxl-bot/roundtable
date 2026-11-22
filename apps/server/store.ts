@@ -1,3 +1,4 @@
+import { roomDelta } from './room-delta.ts';
 import { DatabaseSync } from 'node:sqlite';
 import { randomUUID, randomBytes, createHash } from 'node:crypto';
 import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
@@ -35,6 +36,7 @@ export class Store {
       CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT,room_id TEXT REFERENCES rooms(id),actor_id TEXT NOT NULL,task_id TEXT,run_id TEXT,type TEXT NOT NULL,payload TEXT NOT NULL,event_key TEXT UNIQUE,payload_hash TEXT,created_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS local_folders(project_key TEXT PRIMARY KEY,path TEXT NOT NULL UNIQUE,changed_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS attachments(id TEXT PRIMARY KEY, room_id TEXT NOT NULL REFERENCES rooms(id),name TEXT NOT NULL,mime TEXT NOT NULL,bytes BLOB NOT NULL);
+      CREATE TABLE IF NOT EXISTS agent_sessions(room_id TEXT NOT NULL, agent_id TEXT NOT NULL, last_run TEXT, last_seen_seq INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(room_id,agent_id));
       CREATE TABLE IF NOT EXISTS task_files(task_id TEXT REFERENCES tasks(id),file_id TEXT REFERENCES attachments(id),PRIMARY KEY(task_id,file_id));
       CREATE INDEX IF NOT EXISTS events_room_seq ON events(room_id,seq);
       CREATE INDEX IF NOT EXISTS task_supplements ON events(task_id,seq) WHERE type='task.supplemented';
@@ -70,6 +72,12 @@ export class Store {
       this.db.exec(
         'ALTER TABLE tasks ADD COLUMN notify_id TEXT REFERENCES agents(id)',
       );
+    if (
+      !this.all('PRAGMA table_info(tasks)').some(
+        (c) => c.name === 'handoff_prompt',
+      )
+    )
+      this.db.exec('ALTER TABLE tasks ADD COLUMN handoff_prompt TEXT');
     if (this.one('PRAGMA user_version').user_version < 3)
       this.transaction(() => {
         for (const task of this.all(
@@ -90,6 +98,8 @@ export class Store {
         }
         this.db.exec('PRAGMA user_version=3');
       });
+    if (this.one('PRAGMA user_version').user_version < 4)
+      this.db.exec('PRAGMA user_version=4');
     this.db
       .prepare('INSERT OR IGNORE INTO users VALUES(?,?)')
       .run('owner', '你');
@@ -435,6 +445,11 @@ export class Store {
       );
       this.emit(room, user, 'agent.grant', { agent_id: agent, active });
       if (!active) {
+        this.exec(
+          'DELETE FROM agent_sessions WHERE room_id=? AND agent_id=?',
+          room,
+          agent,
+        );
         for (const task of this.all(
           "SELECT * FROM tasks WHERE room_id=? AND (agent_id=? OR reviewer_id=? OR notify_id=?) AND state NOT IN ('done','cancelled')",
           room,
@@ -444,6 +459,38 @@ export class Store {
         ))
           this.stopTask(user, task.id, '授权已撤销', false);
       }
+    });
+  }
+  resetSession(user: string, room: string, agent: string) {
+    return this.transaction(() => {
+      this.writableRoom(user, room);
+      if (
+        !this.one(
+          'SELECT 1 FROM agents a JOIN room_agents g ON g.agent_id=a.id WHERE a.owner_id=? AND a.id=? AND g.room_id=?',
+          user,
+          agent,
+          room,
+        )
+      )
+        throw new AppError(403, '只有 Agent 所有者可以重置会话');
+      if (
+        this.one(
+          "SELECT 1 FROM runs r JOIN tasks t ON t.id=r.task_id WHERE t.room_id=? AND r.agent_id=? AND r.state='running' AND r.phase IN ('execute','handoff')",
+          room,
+          agent,
+        )
+      )
+        throw new AppError(409, '请等待当前执行结束后重置会话');
+      this.exec(
+        'DELETE FROM agent_sessions WHERE room_id=? AND agent_id=?',
+        room,
+        agent,
+      );
+      this.emit(room, user, 'session.reset', {
+        text: '已重置 Agent 会话',
+        agent_id: agent,
+      });
+      return { ok: true };
     });
   }
   snapshot(user: string, room: string) {
@@ -486,7 +533,7 @@ export class Store {
         room,
       ),
       runs: this.all(
-        'SELECT r.* FROM runs r JOIN tasks t ON t.id=r.task_id WHERE t.room_id=? ORDER BY r.created_at DESC LIMIT 200',
+        'SELECT r.id,r.agent_id,r.task_id,r.connector_id,r.phase,r.state,r.round,r.attempt,r.epoch,r.task_version,r.artifact_id,r.actual_model,r.lease_until,r.created_at FROM runs r JOIN tasks t ON t.id=r.task_id WHERE t.room_id=? ORDER BY r.created_at DESC LIMIT 200',
         room,
       ),
       events: this.all(
@@ -650,8 +697,9 @@ export class Store {
       for (const task of taskIds) {
         if (plan.notifyId)
           this.exec(
-            'UPDATE tasks SET notify_id=? WHERE id=?',
+            'UPDATE tasks SET notify_id=?,handoff_prompt=? WHERE id=?',
             plan.notifyId,
+            plan.handoff || null,
             task,
           );
       }
@@ -830,7 +878,7 @@ export class Store {
         connector,
       );
   }
-  claim(connector: string, projectInputs = true) {
+  claim(connector: string, projectInputs = true, sessions = true) {
     return this.transaction(() => {
       if (
         this.one(
@@ -840,7 +888,7 @@ export class Store {
       )
         return null;
       const candidates = this.all(
-        "SELECT r.*,t.room_id,t.requester_id,t.project_key,t.notify_id,t.state AS task_state,t.version FROM runs r JOIN tasks t ON t.id=r.task_id WHERE r.connector_id=? AND r.state='queued' ORDER BY r.created_at,r.rowid LIMIT 20",
+        "SELECT r.*,t.room_id,t.requester_id,t.project_key,t.agent_id AS source_agent,t.notify_id,t.state AS task_state,t.version FROM runs r JOIN tasks t ON t.id=r.task_id WHERE r.connector_id=? AND r.state='queued' ORDER BY r.created_at,r.rowid LIMIT 20",
         connector,
       );
       for (const row of candidates) {
@@ -855,12 +903,13 @@ export class Store {
           continue;
         }
         if (
-          !projectInputs &&
-          (row.phase === 'notify' ||
-            this.one(
-              'SELECT 1 FROM task_files WHERE task_id=? LIMIT 1',
-              row.task_id,
-            ))
+          (row.phase === 'handoff' && !sessions) ||
+          (!projectInputs &&
+            (row.phase === 'notify' ||
+              this.one(
+                'SELECT 1 FROM task_files WHERE task_id=? LIMIT 1',
+                row.task_id,
+              )))
         ) {
           this.exec("UPDATE runs SET state='failed' WHERE id=?", row.id);
           this.exec(
@@ -901,34 +950,78 @@ export class Store {
         const notify_handle = members.find(
           (a) => a.id === row.notify_id,
         )?.handle;
-        const attachments =
-          row.phase === 'execute'
-            ? this.all(
-                'SELECT a.name,a.bytes FROM attachments a JOIN task_files f ON f.file_id=a.id WHERE f.task_id=? ORDER BY f.rowid',
-                row.task_id,
-              ).map((a) => ({
-                name: a.name,
-                data: Buffer.from(a.bytes).toString('base64'),
-              }))
-            : [];
-        const context =
-          row.phase === 'execute'
-            ? this.all(
-                "SELECT e.actor_id,e.payload,COALESCE(a.name,u.name,'成员') AS actor FROM events e LEFT JOIN agents a ON a.id=e.actor_id LEFT JOIN users u ON u.id=e.actor_id LEFT JOIN tasks t ON t.id=e.task_id WHERE e.room_id=? AND e.type IN ('message.posted','message.dispatched','task.created','run.completed') AND (t.project_key IS NULL OR t.project_key=?) ORDER BY e.seq DESC LIMIT 8",
-                row.room_id,
-                row.project_key,
-              )
-                .reverse()
-                .map((e) => ({
-                  actor: e.actor,
-                  text: String(JSON.parse(e.payload).text || '').slice(0, 1200),
-                }))
-            : [];
+        const attachments = ['execute', 'handoff'].includes(row.phase)
+          ? this.all(
+              'SELECT a.name,a.bytes FROM attachments a JOIN task_files f ON f.file_id=a.id WHERE f.task_id=? ORDER BY f.rowid',
+              row.task_id,
+            ).map((a) => ({
+              name: a.name,
+              data: Buffer.from(a.bytes).toString('base64'),
+            }))
+          : [];
+        // The source can fall outside a busy room's bounded delta before the recipient claims work.
+        const source =
+          row.phase === 'handoff' &&
+          this.one(
+            "SELECT e.seq,e.created_at,substr(json_extract(e.payload,'$.text'),1,1201) text FROM events e WHERE e.task_id=? AND e.type='run.completed' AND json_extract(e.payload,'$.artifact_id')=? ORDER BY seq DESC LIMIT 1",
+            row.task_id,
+            row.artifact_id,
+          );
+        const handoff_source = source
+          ? {
+              ...source,
+              from:
+                '@' +
+                (members.find((a) => a.id === row.source_agent)?.handle ||
+                  '成员'),
+              artifact_id: row.artifact_id,
+              text:
+                source.text.length > 1200
+                  ? source.text.slice(0, 1200) + ' [truncated]'
+                  : source.text,
+            }
+          : undefined;
+        const persistent = ['execute', 'handoff'].includes(row.phase);
+        const previous =
+          persistent &&
+          this.one(
+            'SELECT * FROM agent_sessions WHERE room_id=? AND agent_id=?',
+            row.room_id,
+            row.agent_id,
+          );
+        const upper = this.one(
+          'SELECT coalesce(max(seq),0) seq FROM events WHERE room_id=?',
+          row.room_id,
+        ).seq;
+        const context = persistent
+          ? roomDelta(
+              this,
+              row.room_id,
+              row.agent_id,
+              row.task_id,
+              sessions && previous?.last_run ? previous.last_seen_seq : 0,
+              upper,
+            )
+          : [];
+        const cold_context = previous?.last_run
+          ? roomDelta(this, row.room_id, row.agent_id, row.task_id, 0, upper)
+          : undefined;
+        if (previous)
+          this.exec(
+            'UPDATE agent_sessions SET last_run=NULL WHERE room_id=? AND agent_id=?',
+            row.room_id,
+            row.agent_id,
+          );
         this.emit(
           row.room_id,
           row.agent_id,
           'run.started',
-          { phase: row.phase, round: row.round, context, agent_handle: handle },
+          {
+            phase: row.phase,
+            round: row.round,
+            through_seq: sessions && persistent ? upper : null,
+            agent_handle: handle,
+          },
           row.task_id,
           row.id,
         );
@@ -936,9 +1029,13 @@ export class Store {
           ...row,
           ...updated,
           context,
+          ...(sessions && { session_protocol: 1 }),
+          cold_context,
+          handoff_source,
+          previous_run: sessions ? previous?.last_run : undefined,
           agent_handle: handle,
           roster,
-          notify_handle,
+          notify_handle: row.phase === 'execute' ? notify_handle : undefined,
           attachments,
         };
       }
@@ -1014,7 +1111,7 @@ export class Store {
         task = this.one('SELECT * FROM tasks WHERE id=?', r.task_id),
         superseded = this.hasPendingRevision(task.id, runId);
       let artifactId: string | undefined;
-      if (r.phase === 'execute') {
+      if (['execute', 'handoff'].includes(r.phase)) {
         const content = result.artifact?.content || result.text;
         if (!content?.trim()) throw new AppError(400, '执行结果为空');
         artifactId = id();
@@ -1047,6 +1144,20 @@ export class Store {
         result.model || null,
         runId,
       );
+      if (['execute', 'handoff'].includes(r.phase) && result.sessionId) {
+        const start = this.one(
+          "SELECT json_extract(payload,'$.through_seq') seq FROM events WHERE run_id=? AND type='run.started' ORDER BY seq DESC LIMIT 1",
+          runId,
+        );
+        if (start?.seq != null)
+          this.exec(
+            'INSERT OR REPLACE INTO agent_sessions VALUES(?,?,?,?)',
+            task.room_id,
+            r.agent_id,
+            runId,
+            start.seq,
+          );
+      }
       this.emit(
         r.room_id,
         r.agent_id,
@@ -1054,6 +1165,7 @@ export class Store {
         {
           text: result.text,
           model: result.model,
+          ...(result.sessionRenewed && { session_renewed: true }),
           artifact_id: artifactId,
           artifact_kind: result.artifact?.kind || 'report',
           phase: r.phase,
@@ -1069,18 +1181,37 @@ export class Store {
         this.enqueueRevision(task);
       } else if (r.phase === 'execute') {
         if (task.notify_id) {
-          this.enqueue(
-            task.id,
-            task.notify_id,
-            'notify',
-            task.round,
-            JSON.stringify({
-              request: this.requirements(task),
-              from: r.agent_id,
-              result: result.text,
-            }),
-          );
-          this.exec("UPDATE tasks SET state='queued' WHERE id=?", task.id);
+          if (task.handoff_prompt) {
+            this.enqueue(
+              task.id,
+              task.notify_id,
+              'handoff',
+              task.round,
+              task.handoff_prompt,
+              artifactId,
+            );
+            this.exec("UPDATE tasks SET state='queued' WHERE id=?", task.id);
+          } else {
+            this.emit(
+              task.room_id,
+              'system',
+              'task.notified',
+              {
+                text:
+                  '结果已共享给 @' +
+                  (agentHandles(
+                    this.all(
+                      'SELECT a.* FROM agents a JOIN room_agents g ON g.agent_id=a.id WHERE g.room_id=?',
+                      task.room_id,
+                    ),
+                  ).find((a) => a.id === task.notify_id)?.handle || '成员'),
+                agent_id: task.notify_id,
+                artifact_id: artifactId,
+              },
+              task.id,
+            );
+            this.exec("UPDATE tasks SET state='done' WHERE id=?", task.id);
+          }
         } else if (task.reviewer_id) {
           try {
             this.canInvoke(task.requester_id, task.room_id, task.reviewer_id);
@@ -1107,7 +1238,7 @@ export class Store {
             );
           }
         } else this.exec("UPDATE tasks SET state='done' WHERE id=?", task.id);
-      } else if (r.phase === 'notify') {
+      } else if (r.phase === 'notify' || r.phase === 'handoff') {
         this.exec("UPDATE tasks SET state='done' WHERE id=?", task.id);
       } else {
         const a = this.one('SELECT * FROM artifacts WHERE id=?', r.artifact_id),
