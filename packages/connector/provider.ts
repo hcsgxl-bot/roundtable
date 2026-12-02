@@ -88,7 +88,7 @@ export function snapshot(cwd: string, text: string) {
     files: any[] = [];
   const warnings: string[] = [];
   try {
-    if (resolve(git(cwd, ['rev-parse', '--show-toplevel'])) !== resolve(cwd))
+    if (git(cwd, ['rev-parse', '--show-prefix']))
       throw new Error('Project must be a Git root');
     baseCommit = git(cwd, ['rev-parse', 'HEAD']);
     const changed = git(cwd, ['diff', '--name-only', '-z', 'HEAD']).split('\0');

@@ -1,6 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
+import {
+  mkdtempSync,
+  mkdirSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { buildServer } from '../apps/server/index.ts';
@@ -239,7 +245,10 @@ test('新建和更换工作目录使用已有目录，拒绝远程改绑，重�
       headers: requestHeaders,
       remoteAddress,
     });
-  assert.equal((await snapshot()).json().local_folder, dir);
+  assert.equal(
+    (await snapshot()).json().local_folder,
+    realpathSync.native(dir),
+  );
   assert.equal((await snapshot('192.168.3.10')).json().local_folder, undefined);
   const member = s.redeem(s.invite('owner', 'general', '成员'));
   assert.equal(
@@ -256,8 +265,11 @@ test('新建和更换工作目录使用已有目录，拒绝远程改绑，重�
   // Start a second server with no providers to verify the persisted worker mapping.
   const next = await buildServer({ dataDir, profiles: [] });
   try {
-    assert.equal(next.worker?.projects[project.project_key], path);
-    assert.equal(next.worker?.projects.sandbox, dir);
+    assert.equal(
+      next.worker?.projects[project.project_key],
+      realpathSync.native(path),
+    );
+    assert.equal(next.worker?.projects.sandbox, realpathSync.native(dir));
     assert.deepEqual(readdirSync(path), []);
     assert.deepEqual(readdirSync(dir), []);
   } finally {
