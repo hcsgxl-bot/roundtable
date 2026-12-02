@@ -126,14 +126,19 @@ test('被动解析 Codex 本地 rollout JSONL 配额窗口并转换秒级时间�
 
 test('SQLite v4 升级、会话用量聚合、重置隔离、7 天窗口与所有者隐私边界', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'roundtable-usage-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  let s: Store | undefined;
+  t.after(() => {
+    s?.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
 
   const initial = new Store(dir);
   initial.close();
 
   // Downgrade to v4 schema shape to verify additive v4 -> v5 migration.
   const raw = new DatabaseSync(join(dir, 'chatroom.sqlite'));
-  raw.exec(`
+  try {
+    raw.exec(`
     DROP TABLE run_usage;
     DROP TABLE agent_rate_limits;
     DROP TABLE agent_sessions;
@@ -141,10 +146,11 @@ test('SQLite v4 升级、会话用量聚合、重置隔离、7 天窗口与所�
     INSERT INTO agent_sessions VALUES('general','codex','old-run',3);
     PRAGMA user_version=4;
   `);
-  raw.close();
+  } finally {
+    raw.close();
+  }
 
-  const s = new Store(dir);
-  t.after(() => s.close());
+  s = new Store(dir);
   assert.equal(s.one('PRAGMA user_version').user_version, 5);
   assert.equal(
     s.one("SELECT last_run FROM agent_sessions WHERE agent_id='codex'")
