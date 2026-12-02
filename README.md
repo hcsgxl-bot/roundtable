@@ -1,12 +1,12 @@
-# 共作 · Agent Chatroom
+# Roundtable（圆桌）
 
-本地优先的项目协作房间，供人和原生编码 Agent 共同推进任务。当前为 0.1.0-alpha.1 候选版本。
+本地优先的项目协作房间，供人和原生编码 Agent 共同推进任务。当前为 `0.1.0-alpha.5` 候选版本，界面默认为英文并在设置页提供中英文切换。
 
 [文档](docs/README.md) · [贡献](CONTRIBUTING.md) · [安全](SECURITY.md) · [许可证](LICENSE) · [版本与发布](docs/RELEASING.md)
 
-一个轻量、自部署的项目聊天室。成员可以选择 `@Codex` 执行任务，完成后由 Claude Code 独立评审；评审要求修改时自动交回执行者，最多返工两轮，通过后自动完成。也可以发送图片或附件，让执行者把结果直接通知另一位成员。
+一个轻量、自部署的项目聊天室。成员可以选择 `@Codex` 执行任务，完成后由 Claude Code 独立评审；评审要求修改时自动交回执行者，最多返工两轮，通过后自动完成。也可以发送图片（支持剪贴板粘贴、拖拽与预览，单文件 4 MiB / 合计 10 MiB）或附件，让执行者把结果直接通知另一位成员。
 
-React + Fastify + SQLite，一个 Node 服务。无需 PostgreSQL、Redis、Docker 或外部聊天软件。Agent 使用本机已有的原生 CLI 和登录配置，Chatroom 不代管模型订阅凭据。
+React + Fastify + SQLite，一个 Node 服务。无需 PostgreSQL、Redis、Docker 或外部聊天软件。Agent 使用本机已有的原生 CLI 和登录配置，Roundtable 不代管模型订阅凭据；Token、缓存命中与原生 Codex 配额余量均来自执行结束后的被动解析，不额外请求供应商接口。[规格说明](docs/specs/observability-and-i18n.md)
 
 界面以项目列表、聊天和可收起的详情栏为主，支持浅色、深色与跟随系统；设计约定见 [交互与视觉约定](docs/DESIGN.md)。输入正文直接 `@` Agent，可提及多位。执行期间聊天只显示一条工作中状态，完成后展示 Agent 的实际回复；右栏显示各执行端的待命、工作中、排队、离线及停用状态。在线依据 Connector 心跳，不代表模型服务或登录状态检查。当前任务、评审和返工提示词见 [提示词审阅文档](docs/AGENT_PROMPTS.md)。
 

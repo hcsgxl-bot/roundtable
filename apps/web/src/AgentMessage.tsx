@@ -1,16 +1,21 @@
-import React, { memo, useState } from 'react';
+import React, { memo, useMemo, useState } from 'react';
 import Markdown, { RuleType } from 'markdown-to-jsx/react';
 import type { MarkdownToJSX } from 'markdown-to-jsx/react';
 import { copyText } from './browser.ts';
+import { dict } from './i18n.ts';
+import type { Locale } from './i18n.ts';
 
 export function CopyTextButton({
   text,
   label,
+  locale = 'en',
 }: {
   text: string;
   label: string;
+  locale?: Locale;
 }) {
   const [feedback, setFeedback] = useState('');
+  const t = dict(locale).agentMessage;
   return (
     <span className="copy-action">
       <span role="status">{feedback}</span>
@@ -19,9 +24,9 @@ export function CopyTextButton({
         onClick={async () => {
           try {
             await copyText(text);
-            setFeedback('已复制');
+            setFeedback(t.copied);
           } catch {
-            setFeedback('请选中文本手动复制');
+            setFeedback(t.copyManually);
           }
         }}
       >
@@ -31,12 +36,21 @@ export function CopyTextButton({
   );
 }
 
-function CodeBlock({ text, language }: { text: string; language?: string }) {
+function CodeBlock({
+  text,
+  language,
+  locale = 'en',
+}: {
+  text: string;
+  language?: string;
+  locale?: Locale;
+}) {
+  const t = dict(locale).agentMessage;
   return (
     <div className="code-block">
       <div className="code-toolbar">
-        <span>{language || '代码'}</span>
-        <CopyTextButton text={text} label="复制代码" />
+        <span>{language || t.code}</span>
+        <CopyTextButton text={text} label={t.copyCode} locale={locale} />
       </div>
       <pre dir="ltr" tabIndex={0}>
         <code>{text}</code>
@@ -45,36 +59,45 @@ function CodeBlock({ text, language }: { text: string; language?: string }) {
   );
 }
 
-const options: Partial<MarkdownToJSX.Options> = {
-  disableParsingRawHTML: true,
-  enforceAtxHeadings: true,
-  preserveFrontmatter: true,
-  forceBlock: true,
-  // Message images use room attachments. Only permit explicit web links.
-  sanitizer: (value) => {
-    try {
-      const url = new URL(value);
-      return ['http:', 'https:'].includes(url.protocol) ? url.href : null;
-    } catch {
-      return null;
-    }
-  },
-  overrides: { a: { props: { target: '_blank', rel: 'noreferrer' } } },
-  renderRule(next, node, _children, state) {
-    if (node.type === RuleType.codeBlock)
-      return (
-        <CodeBlock key={state.key} text={node.text} language={node.lang} />
-      );
-    if (node.type === RuleType.image) return node.alt || null;
-    return next();
-  },
-};
-
 export const AgentMessage = memo(function AgentMessage({
   text,
+  locale = 'en',
 }: {
   text: string;
+  locale?: Locale;
 }) {
+  const options = useMemo<Partial<MarkdownToJSX.Options>>(
+    () => ({
+      disableParsingRawHTML: true,
+      enforceAtxHeadings: true,
+      preserveFrontmatter: true,
+      forceBlock: true,
+      // Message images use room attachments. Only permit explicit web links.
+      sanitizer: (value) => {
+        try {
+          const url = new URL(value);
+          return ['http:', 'https:'].includes(url.protocol) ? url.href : null;
+        } catch {
+          return null;
+        }
+      },
+      overrides: { a: { props: { target: '_blank', rel: 'noreferrer' } } },
+      renderRule(next, node, _children, state) {
+        if (node.type === RuleType.codeBlock)
+          return (
+            <CodeBlock
+              key={state.key}
+              text={node.text}
+              language={node.lang}
+              locale={locale}
+            />
+          );
+        if (node.type === RuleType.image) return node.alt || null;
+        return next();
+      },
+    }),
+    [locale],
+  );
   return (
     <Markdown className="agent-markdown" options={options}>
       {text}

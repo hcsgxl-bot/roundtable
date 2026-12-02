@@ -1,17 +1,22 @@
 import React, { useState, useEffect } from 'react';
 import { Icon } from './ui.tsx';
+import { dict } from './i18n.ts';
+import type { Locale } from './i18n.ts';
 
 export function Projects({
   rooms,
   current,
   onSelect,
   onCreate,
+  locale = 'en',
 }: {
   rooms: any[];
   current: string;
   onSelect: (id: string) => void;
   onCreate: () => void;
+  locale?: Locale;
 }) {
+  const t = dict(locale).projects;
   const [search, setSearch] = useState(''),
     [searchOpen, setSearchOpen] = useState(false),
     [archived, setArchived] = useState(false);
@@ -38,12 +43,12 @@ export function Projects({
       </button>
     ));
   return (
-    <nav className="projects" aria-label="项目">
+    <nav className="projects" aria-label={t.heading}>
       <div className="projects-heading">
-        <span>项目</span>
+        <span>{t.heading}</span>
         <button
           className="icon-button"
-          aria-label="搜索项目"
+          aria-label={t.searchProjects}
           aria-expanded={searchOpen}
           onClick={() => {
             setSearchOpen(!searchOpen);
@@ -54,8 +59,8 @@ export function Projects({
         </button>
         <button
           className="icon-button"
-          aria-label="新建项目"
-          title="新建项目"
+          aria-label={t.newProject}
+          title={t.newProject}
           onClick={onCreate}
         >
           <Icon name="plus" />
@@ -64,7 +69,7 @@ export function Projects({
       {searchOpen && (
         <input
           className="project-search"
-          aria-label="搜索项目名称"
+          aria-label={t.searchProjectName}
           autoFocus
           value={search}
           onChange={(e) => setSearch(e.target.value)}
@@ -74,7 +79,7 @@ export function Projects({
         {rows(filtered.filter((r) => !r.archived))}
         {!filtered.some((r) => !r.archived) && (
           <p className="muted empty-projects">
-            {search ? '没有匹配的项目' : '暂无项目'}
+            {search ? t.noMatches : t.noProjects}
           </p>
         )}
       </div>
@@ -86,7 +91,7 @@ export function Projects({
             onClick={() => setArchived(!archived)}
           >
             <Icon name="chevron" />
-            已归档
+            {t.archived}
           </button>
           {showArchived && (
             <div className="archived-projects">

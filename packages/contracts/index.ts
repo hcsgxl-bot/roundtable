@@ -47,12 +47,32 @@ export type RunRequest = {
   attachments?: FileInput[];
 };
 export type FileInput = { name: string; data: string };
-export const maxAttachmentBytes = 4 * 1024 * 1024;
+export const maxAttachmentFileBytes = 4 * 1024 * 1024;
+export const maxAttachmentBytes = 10 * 1024 * 1024;
 export const maxAttachments = 4;
+export type RunUsage = {
+  inputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens?: number;
+  outputTokens: number;
+  costUsd?: number;
+  durationMs?: number;
+};
+export type RateLimitWindow = {
+  windowMinutes: number;
+  usedPercent: number;
+  resetsAt?: number;
+};
+export type RateLimitSnapshot = {
+  capturedAt: number;
+  windows: RateLimitWindow[];
+};
 export type RunResult = {
   text: string;
   sessionRenewed?: boolean;
   cacheReadTokens?: number;
+  usage?: RunUsage;
+  rateLimits?: RateLimitSnapshot;
   sessionId?: string;
   model?: string;
   artifact?: {

@@ -10,9 +10,19 @@ import {
 import { join, resolve, relative, isAbsolute, extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { StringDecoder } from 'node:string_decoder';
-import type { AgentConfig, RunRequest, RunResult } from '../contracts/index.ts';
+import type {
+  AgentConfig,
+  RunRequest,
+  RunResult,
+  RunUsage,
+} from '../contracts/index.ts';
 import { attachmentMime } from '../contracts/file-type.ts';
 import { sessionFiles, workspaceNotice } from './session.ts';
+import {
+  normalizeClaudeUsage,
+  normalizeCodexUsage,
+  readCodexRateLimits,
+} from './usage.ts';
 import {
   taskPrompt,
   executionProtocol,
@@ -174,12 +184,17 @@ export async function runProvider(
     : undefined;
   const inputRoot = session && join(session.root, 'attachments');
   if (inputRoot) mkdirSync(inputRoot, { recursive: true, mode: 0o700 });
-  const dir = mkdtempSync(join(inputRoot || resolve(stateDir), 'inputs-'));
+  const needsScratch =
+    !!run.attachments?.length ||
+    (config.provider === 'codex' && run.phase === 'review');
+  const dir = needsScratch
+    ? mkdtempSync(join(inputRoot || resolve(stateDir), 'inputs-'))
+    : undefined;
   try {
     const files = (run.attachments || []).map((input, i) => {
       const ext = extname(input.name);
       const path = join(
-        dir,
+        dir!,
         String(i + 1) + (/^[.][a-z0-9]{1,12}$/i.test(ext) ? ext : ''),
       );
       const bytes = Buffer.from(input.data, 'base64');
@@ -233,7 +248,7 @@ export async function runProvider(
     if (renewed) result.sessionRenewed = true;
     return result;
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    if (dir) rmSync(dir, { recursive: true, force: true });
   }
 }
 class MissingSession extends Error {}
@@ -249,7 +264,7 @@ async function executeProvider(
   inputDir: string | undefined,
   resume: string | undefined,
   changed: string,
-  scratch: string,
+  scratch: string | undefined,
 ): Promise<RunResult> {
   const stopFile = join(stateDir, `${run.id}.stop`);
   const prompt =
@@ -285,7 +300,7 @@ async function executeProvider(
     required: ['verdict', 'artifact_id', 'artifact_sha256', 'findings'],
   };
   const persistent = run.phase === 'execute' || run.phase === 'handoff';
-  const schemaFile = join(scratch, 'review-schema.json');
+  const schemaFile = scratch ? join(scratch, 'review-schema.json') : '';
   if (config.provider === 'codex' && run.phase === 'review')
     writeFileSync(schemaFile, JSON.stringify(reviewSchema), { mode: 0o600 });
   const args =
@@ -385,7 +400,9 @@ async function executeProvider(
     stderr = '',
     exitCode: number | undefined;
   let cacheReadTokens: number | undefined;
+  let usage: RunUsage | undefined;
   let beganWork = false;
+  const startedAt = Date.now();
   const abort = () => {
     if (wsl) writeFileSync(stopFile, 'cancelled');
     else if (process.platform === 'win32' && child.pid)
@@ -426,7 +443,9 @@ async function executeProvider(
         onProgress('已连接 Claude Code');
       }
       if (e.type === 'result') {
-        cacheReadTokens = e.usage?.cache_read_input_tokens;
+        usage = normalizeClaudeUsage(e, Date.now() - startedAt);
+        cacheReadTokens =
+          usage?.cacheReadTokens ?? e.usage?.cache_read_input_tokens;
         finalSeen = true;
         answer = e.structured_output
           ? JSON.stringify(e.structured_output)
@@ -444,7 +463,9 @@ async function executeProvider(
         answer = e.item.text || answer;
       if (e.type === 'turn.completed') {
         finalSeen = true;
-        cacheReadTokens = e.usage?.cached_input_tokens;
+        usage = normalizeCodexUsage(e, Date.now() - startedAt);
+        cacheReadTokens =
+          usage?.cacheReadTokens ?? e.usage?.cached_input_tokens;
       }
       if (e.type === 'turn.failed' || e.type === 'error') {
         providerFailed = true;
@@ -524,10 +545,16 @@ async function executeProvider(
       safeText(answer || stderr || 'CLI 未返回有效完成事件').slice(0, 1200),
     );
   if (!answer.trim()) throw new Error('CLI 完成但没有返回内容');
+  const rateLimits =
+    config.provider === 'codex' && config.platform === 'native' && sessionId
+      ? readCodexRateLimits(sessionId)
+      : undefined;
   const result: RunResult = {
     text: safeText(answer),
     ...(sessionId && { sessionId }),
     ...(Number.isSafeInteger(cacheReadTokens) && { cacheReadTokens }),
+    ...(usage && { usage }),
+    ...(rateLimits && { rateLimits }),
     model: actualModel,
   };
   if (run.phase === 'review') {

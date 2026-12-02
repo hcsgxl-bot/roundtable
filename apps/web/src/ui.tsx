@@ -1,4 +1,6 @@
 import React, { useEffect, useRef } from 'react';
+import { dict } from './i18n.ts';
+import type { Locale } from './i18n.ts';
 
 const paths: Record<string, React.ReactNode> = {
   plus: <path d="M12 5v14M5 12h14" />,
@@ -35,6 +37,23 @@ const paths: Record<string, React.ReactNode> = {
   ),
   chevron: <path d="m9 5 7 7-7 7" />,
   pin: <path d="m16 3 5 5-4 1-3 5-4 1-5 6 4-7-1-4 5-3 3-4Z" />,
+  file: (
+    <>
+      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z" />
+      <path d="M14 2v6h6" />
+    </>
+  ),
+  back: <path d="M19 12H5m6-6-6 6 6 6" />,
+  download: <path d="M12 3v12m-5-5 5 5 5-5M5 20h14" />,
+  external: (
+    <path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+  ),
+  eye: (
+    <>
+      <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z" />
+      <circle cx="12" cy="12" r="3" />
+    </>
+  ),
 };
 export function Icon({ name }: { name: string }) {
   return (
@@ -58,11 +77,14 @@ export function Dialog({
   title,
   onClose,
   children,
+  locale = 'en',
 }: {
   title: string;
   onClose: () => void;
   children: React.ReactNode;
+  locale?: Locale;
 }) {
+  const t = dict(locale).ui;
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     const el = ref.current;
@@ -98,7 +120,7 @@ export function Dialog({
         <h2>{title}</h2>
         <button
           className="icon-button"
-          aria-label="关闭对话框"
+          aria-label={t.closeDialog}
           onClick={onClose}
         >
           <Icon name="close" />
@@ -116,6 +138,7 @@ export function ProjectMenu({
   archived,
   pinned,
   onAction,
+  locale = 'en',
 }: {
   name: string;
   owner: boolean;
@@ -123,7 +146,9 @@ export function ProjectMenu({
   archived: boolean;
   pinned: boolean;
   onAction: (action: string) => void;
+  locale?: Locale;
 }) {
+  const t = dict(locale).ui;
   const ref = useRef<HTMLDetailsElement>(null);
   return (
     <details
@@ -143,8 +168,8 @@ export function ProjectMenu({
     >
       <summary
         className="icon-button"
-        aria-label={`${name} 项目菜单`}
-        title="项目菜单"
+        aria-label={t.menuAria(name)}
+        title={t.menuTitle}
       >
         <Icon name="more" />
       </summary>
@@ -167,16 +192,15 @@ export function ProjectMenu({
               onAction(action);
             }}
           >
-            {
-              {
-                folder: '项目目录…',
-                rename: '重命名…',
-                pin: pinned ? '取消置顶' : '置顶',
-                invite: '邀请成员…',
-                agents: '管理 Agent…',
-                archive: archived ? '恢复项目' : '归档项目',
-              }[action]
-            }
+            {action === 'pin'
+              ? pinned
+                ? t.menu.unpin
+                : t.menu.pin
+              : action === 'archive'
+                ? archived
+                  ? t.menu.restore
+                  : t.menu.archive
+                : t.menu[action]}
           </button>
         ))}
       </div>

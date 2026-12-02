@@ -1,6 +1,6 @@
 {
   "name": "agent-chatroom",
-  "version": "0.1.0-alpha.4",
+  "version": "0.1.0-alpha.6",
   "private": true,
   "type": "module",
   "engines": {
@@ -44,5 +44,5 @@
     "vite": "^7.3.0"
   },
   "license": "Apache-2.0",
-  "description": "A lightweight project chatroom for people and native coding agents."
+  "description": "Roundtable — a lightweight project chatroom for people and native coding agents."
 }

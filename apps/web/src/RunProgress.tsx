@@ -1,42 +1,47 @@
 import React, { useEffect, useState } from 'react';
+import { dict } from './i18n.ts';
+import type { Locale } from './i18n.ts';
 
 export function RunProgress({
   startedAt,
   phase,
   round,
   latest,
+  locale = 'en',
 }: {
   startedAt: number;
   phase: string;
   round: number;
   latest?: string;
+  locale?: Locale;
 }) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, []);
-  const labels = {
-    review: '独立评审',
-    notify: '通知接力',
-    handoff: '接力执行',
-    execute: '正在执行',
+  const t = dict(locale).runProgress;
+  const labels: Record<string, string> = {
+    review: t.review,
+    notify: t.notify,
+    handoff: t.handoff,
+    execute: t.execute,
   };
   const elapsed = Math.max(0, Math.floor((now - startedAt) / 1000));
   return (
     <>
       <div>
         {phase === 'execute' && round > 0
-          ? `第 ${round} 轮返工`
-          : labels[phase] || '工作中'}
+          ? t.reworkRound(round)
+          : labels[phase] || t.fallback}
         <span className="run-elapsed">
-          {' · 已用 '}
+          {t.elapsed}
           {Math.floor(elapsed / 60)}:{String(elapsed % 60).padStart(2, '0')}
         </span>
       </div>
       {latest && (
         <details className="latest-progress">
-          <summary>最新进度</summary>
+          <summary>{t.latestProgress}</summary>
           <div>{latest}</div>
         </details>
       )}

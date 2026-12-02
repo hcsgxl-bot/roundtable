@@ -69,6 +69,8 @@ export function httpConnector(
                 ...result,
                 cacheReadTokens: undefined,
                 sessionRenewed: undefined,
+                usage: undefined,
+                rateLimits: undefined,
               },
       }),
     fail: (r, text) =>

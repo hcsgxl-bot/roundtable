@@ -67,22 +67,36 @@ test('connector heartbeat, room grant and run state determine sidebar status', (
   const now = 100000,
     a = { id: 'a', active: 1, last_seen: now },
     working = { id: 'r', agent_id: 'a', state: 'running' };
-  assert.equal(agentActivity(a, [], now).label, '待命');
-  assert.equal(agentActivity(a, [working], now).label, '工作中');
+  assert.equal(agentActivity(a, [], now).label, 'Idle');
+  assert.equal(agentActivity(a, [working], now).label, 'Working');
   assert.equal(
     agentActivity(a, [{ ...working, state: 'queued' }], now).label,
-    '等待中',
+    'Queued',
   );
   assert.equal(
     agentActivity({ ...a, last_seen: now - 60001 }, [working], now).label,
-    '离线',
+    'Offline',
   );
   assert.equal(
     agentActivity({ ...a, active: 0 }, [working], now).label,
-    '已停用',
+    'Disabled',
   );
   assert.equal(
     agentActivity(a, [{ ...working, agent_id: 'other' }], now).label,
-    '待命',
+    'Idle',
+  );
+  assert.equal(agentActivity(a, [], now, 'zh').label, '待命');
+  assert.equal(agentActivity(a, [working], now, 'zh').label, '工作中');
+  assert.equal(
+    agentActivity(a, [{ ...working, state: 'queued' }], now, 'zh').label,
+    '等待中',
+  );
+  assert.equal(
+    agentActivity({ ...a, last_seen: now - 60001 }, [working], now, 'zh').label,
+    '离线',
+  );
+  assert.equal(
+    agentActivity({ ...a, active: 0 }, [working], now, 'zh').label,
+    '已停用',
   );
 });

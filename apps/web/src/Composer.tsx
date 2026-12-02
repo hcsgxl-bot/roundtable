@@ -11,10 +11,40 @@ import type {
 } from '../../../packages/contracts/mentions.ts';
 import {
   maxAttachmentBytes,
+  maxAttachmentFileBytes,
   maxAttachments,
 } from '../../../packages/contracts/index.ts';
 import type { FileInput } from '../../../packages/contracts/index.ts';
 import { requestId } from './browser.ts';
+import { dict, displayUserName } from './i18n.ts';
+import type { Locale } from './i18n.ts';
+
+function namedClipboardFile(file: File, index: number): File {
+  if (file.name) return file;
+  const ext = file.type.split('/')[1]?.replace(/[^a-z0-9]/gi, '') || 'png';
+  return new File([file], `pasted-image-${index + 1}.${ext}`, {
+    type: file.type,
+  });
+}
+
+function collectTransferFiles(data: DataTransfer | null): File[] {
+  if (!data) return [];
+  const result: File[] = [];
+  const seen = new Set<string>();
+  const add = (file: File | null, index: number) => {
+    if (!file) return;
+    const named = namedClipboardFile(file, index);
+    const key = `${file.name}:${file.size}:${file.type}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    result.push(named);
+  };
+  Array.from(data.files || []).forEach(add);
+  Array.from(data.items || [])
+    .filter((item) => item.kind === 'file')
+    .forEach((item, i) => add(item.getAsFile(), result.length + i));
+  return result;
+}
 
 export function MentionText({
   text,
@@ -49,6 +79,7 @@ type Props = {
   seed: { text: string; id: string } | null;
   onSend: (text: string, key: string, files: FileInput[]) => Promise<void>;
   onError: (message: string) => void;
+  locale?: Locale;
 };
 export function Composer({
   agents,
@@ -57,7 +88,10 @@ export function Composer({
   seed,
   onSend,
   onError,
+  locale = 'en',
 }: Props) {
+  const t = dict(locale).composer;
+  const allT = dict(locale);
   function saved() {
     try {
       return JSON.parse(sessionStorage.getItem(draftKey) || '{}');
@@ -70,18 +104,31 @@ export function Composer({
     [sending, setSending] = useState(false),
     [choice, setChoice] = useState(0),
     [dismissed, setDismissed] = useState('');
+  const [dragging, setDragging] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null),
+    dragDepth = useRef(0),
     intent = useRef<{ text: string; key: string } | null>(
       saved().intent || null,
     );
   const [files, setFiles] = useState<File[]>([]),
+    [previews, setPreviews] = useState<string[]>([]),
     picker = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    const urls = files.map((file) =>
+      file.type.startsWith('image/') ? URL.createObjectURL(file) : '',
+    );
+    setPreviews(urls);
+    return () => {
+      for (const url of urls) if (url) URL.revokeObjectURL(url);
+    };
+  }, [files]);
   function changeFiles(next: File[]) {
     if (
       next.length > maxAttachments ||
+      next.some((file) => file.size > maxAttachmentFileBytes) ||
       next.reduce((sum, file) => sum + file.size, 0) > maxAttachmentBytes
     ) {
-      onError('每条消息最多 4 个附件，合计 4 MiB');
+      onError(t.attachmentLimit);
       return;
     }
     intent.current = null;
@@ -187,7 +234,7 @@ export function Composer({
                   name: file.name,
                   data: String(reader.result).split(',')[1],
                 });
-              reader.onerror = () => reject(new Error('附件读取失败'));
+              reader.onerror = () => reject(new Error(t.attachmentReadFailed));
               reader.readAsDataURL(file);
             }),
         ),
@@ -206,48 +253,79 @@ export function Composer({
     }
   }
   return (
-    <div className="composer">
+    <div
+      className={'composer' + (dragging ? ' dragging' : '')}
+      onDragEnter={(e) => {
+        if (!e.dataTransfer?.types?.includes('Files')) return;
+        e.preventDefault();
+        dragDepth.current++;
+        setDragging(true);
+      }}
+      onDragOver={(e) => {
+        if (!e.dataTransfer?.types?.includes('Files')) return;
+        e.preventDefault();
+      }}
+      onDragLeave={(e) => {
+        if (!e.dataTransfer?.types?.includes('Files')) return;
+        dragDepth.current = Math.max(0, dragDepth.current - 1);
+        if (dragDepth.current === 0) setDragging(false);
+      }}
+      onDrop={(e) => {
+        if (!e.dataTransfer?.types?.includes('Files')) return;
+        e.preventDefault();
+        dragDepth.current = 0;
+        setDragging(false);
+        const dropped = collectTransferFiles(e.dataTransfer);
+        if (dropped.length) changeFiles([...files, ...dropped]);
+      }}
+    >
       <div className="mention-anchor">
         {menuOpen && (
           <div
             className="mention-menu"
             role="listbox"
             id="agent-mentions"
-            aria-label="选择要提及的 Agent"
+            aria-label={t.selectAgent}
           >
-            {candidates.map((a, index) => (
-              <button
-                type="button"
-                role="option"
-                aria-selected={index === selected}
-                id={`mention-option-${index}`}
-                key={a.id}
-                className={index === selected ? 'active' : ''}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => choose(a)}
-              >
-                <span className={'avatar ' + a.provider}>
-                  {a.provider === 'claude' ? '✳' : '⌘'}
-                </span>
-                <span>
-                  <strong>@{a.handle}</strong>
-                  <small>
-                    {a.model || a.name}
-                    {a.owner_id &&
-                      ' · ' +
-                        (members.find((m) => m.id === a.owner_id)?.name ||
-                          '成员')}
-                  </small>
-                </span>
-                <span className="mention-return">↵</span>
-              </button>
-            ))}
+            {candidates.map((a, index) => {
+              const owner = a.owner_id
+                ? members.find((m) => m.id === a.owner_id)
+                : undefined;
+              return (
+                <button
+                  type="button"
+                  role="option"
+                  aria-selected={index === selected}
+                  id={`mention-option-${index}`}
+                  key={a.id}
+                  className={index === selected ? 'active' : ''}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => choose(a)}
+                >
+                  <span className={'avatar ' + a.provider}>
+                    {a.provider === 'claude' ? '✳' : '⌘'}
+                  </span>
+                  <span>
+                    <strong>@{a.handle}</strong>
+                    <small>
+                      {a.model || a.name}
+                      {a.owner_id &&
+                        ' · ' +
+                          (owner
+                            ? displayUserName(owner, locale)
+                            : allT.memberFallback)}
+                    </small>
+                  </span>
+                  <span className="mention-return">↵</span>
+                </button>
+              );
+            })}
           </div>
         )}
         <textarea
           dir="auto"
           ref={input}
-          aria-label="任务或消息"
+          aria-label={t.inputAria}
           aria-expanded={menuOpen}
           aria-controls={menuOpen ? 'agent-mentions' : undefined}
           aria-activedescendant={
@@ -258,7 +336,7 @@ export function Composer({
           value={text}
           disabled={sending}
           onPaste={(e) => {
-            const pasted = Array.from(e.clipboardData.files);
+            const pasted = collectTransferFiles(e.clipboardData);
             if (pasted.length) {
               e.preventDefault();
               changeFiles([...files, ...pasted]);
@@ -308,7 +386,7 @@ export function Composer({
               send();
             }
           }}
-          placeholder="输入消息…"
+          placeholder={t.placeholder}
         />
       </div>
       {plan.error && (
@@ -317,24 +395,38 @@ export function Composer({
         </div>
       )}
       {!plan.error && (reviewer || recipient || executors.length > 1) && (
-        <div className="dispatch-preview" aria-label="派发预览">
+        <div className="dispatch-preview" aria-label={t.dispatchPreviewAria}>
           {reviewer
-            ? `@${executors[0].handle} 执行 → @${reviewer.handle} 评审`
+            ? t.previewReview(executors[0].handle, reviewer.handle)
             : recipient
-              ? `@${executors[0].handle} 执行后${plan.handoff ? '交给' : '通知'} @${recipient.handle}`
-              : `${executors.map((a) => '@' + a.handle).join('、')} 分别执行`}
+              ? t.previewRelay(
+                  executors[0].handle,
+                  recipient.handle,
+                  !!plan.handoff,
+                )
+              : t.previewBroadcast(executors.map((a) => a.handle))}
         </div>
       )}
       {!!files.length && (
         <div className="attached-files">
           {files.map((f, i) => (
             <button
-              key={i}
+              key={`${f.name}-${i}`}
+              type="button"
+              className="attached-file-chip"
               disabled={sending}
               onClick={() => changeFiles(files.filter((_, j) => i !== j))}
-              aria-label={'移除 ' + f.name}
+              aria-label={t.removeAttachment(f.name)}
             >
-              {f.name} ×
+              {previews[i] && (
+                <img
+                  className="attached-file-thumb"
+                  src={previews[i]}
+                  alt={f.name}
+                />
+              )}
+              <span>{f.name}</span>
+              <span aria-hidden="true">×</span>
             </button>
           ))}
         </div>
@@ -345,7 +437,7 @@ export function Composer({
           ref={picker}
           type="file"
           multiple
-          aria-label="选择附件"
+          aria-label={t.selectAttachments}
           onChange={(e) => {
             changeFiles([...files, ...Array.from(e.target.files || [])]);
             e.target.value = '';
@@ -354,8 +446,8 @@ export function Composer({
         <button
           type="button"
           className="attach-button"
-          title="添加附件"
-          aria-label="添加附件"
+          title={t.addAttachment}
+          aria-label={t.addAttachment}
           disabled={sending}
           onClick={() => picker.current?.click()}
         >
@@ -373,21 +465,21 @@ export function Composer({
         <button
           type="button"
           className="mention-add"
-          aria-label="提及 Agent"
+          aria-label={t.mentionAgent}
           onClick={addMention}
           disabled={sending}
         >
           @
         </button>
-        <kbd className="send-shortcut">Ctrl / ⌘ + Enter</kbd>
+        <kbd className="send-shortcut">{t.sendShortcut}</kbd>
         <button
           className="send-button"
-          title="Ctrl 或 ⌘ + Enter 发送"
+          title={t.sendTitle}
           aria-keyshortcuts="Control+Enter Meta+Enter"
           disabled={sending || (!text.trim() && !files.length) || !!plan.error}
           onClick={send}
         >
-          {sending ? '发送中' : '发送'} <span>↑</span>
+          {sending ? t.sending : t.send} <span>↑</span>
         </button>
       </div>
     </div>

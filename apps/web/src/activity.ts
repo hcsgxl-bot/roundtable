@@ -1,3 +1,5 @@
+import type { Locale } from './i18n.ts';
+
 type Run = { id: string; agent_id: string; state: string };
 type Event = { type: string; run_id?: string; seq: number };
 
@@ -39,18 +41,40 @@ export function latestRunProgress(
   return latest;
 }
 
+const activityText: Record<
+  Locale,
+  Record<'disabled' | 'offline' | 'working' | 'queued' | 'idle', string>
+> = {
+  en: {
+    disabled: 'Disabled',
+    offline: 'Offline',
+    working: 'Working',
+    queued: 'Queued',
+    idle: 'Idle',
+  },
+  zh: {
+    disabled: '已停用',
+    offline: '离线',
+    working: '工作中',
+    queued: '等待中',
+    idle: '待命',
+  },
+};
+
 export function agentActivity(
   agent: { id: string; active: number; last_seen: number },
   runs: Run[],
   now = Date.now(),
+  locale: Locale = 'en',
 ) {
-  if (!agent.active) return { kind: 'disabled', label: '已停用' };
+  const labels = activityText[locale];
+  if (!agent.active) return { kind: 'disabled', label: labels.disabled };
   // Heartbeat describes the connector, not provider authentication or model health.
   if (!agent.last_seen || now - agent.last_seen > 60000)
-    return { kind: 'offline', label: '离线' };
+    return { kind: 'offline', label: labels.offline };
   if (runs.some((r) => r.agent_id === agent.id && r.state === 'running'))
-    return { kind: 'working', label: '工作中' };
+    return { kind: 'working', label: labels.working };
   if (runs.some((r) => r.agent_id === agent.id && r.state === 'queued'))
-    return { kind: 'queued', label: '等待中' };
-  return { kind: 'idle', label: '待命' };
+    return { kind: 'queued', label: labels.queued };
+  return { kind: 'idle', label: labels.idle };
 }

@@ -37,10 +37,14 @@ export class Store {
       CREATE TABLE IF NOT EXISTS local_folders(project_key TEXT PRIMARY KEY,path TEXT NOT NULL UNIQUE,changed_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS attachments(id TEXT PRIMARY KEY, room_id TEXT NOT NULL REFERENCES rooms(id),name TEXT NOT NULL,mime TEXT NOT NULL,bytes BLOB NOT NULL);
       CREATE TABLE IF NOT EXISTS agent_sessions(room_id TEXT NOT NULL, agent_id TEXT NOT NULL, last_run TEXT, last_seen_seq INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(room_id,agent_id));
+      CREATE TABLE IF NOT EXISTS run_usage(run_id TEXT PRIMARY KEY REFERENCES runs(id), room_id TEXT NOT NULL, agent_id TEXT NOT NULL, session_id TEXT, phase TEXT NOT NULL, input_tokens INTEGER NOT NULL DEFAULT 0, cache_read_tokens INTEGER NOT NULL DEFAULT 0, cache_write_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0, cost_usd REAL, duration_ms INTEGER, created_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS agent_rate_limits(agent_id TEXT PRIMARY KEY REFERENCES agents(id), captured_at INTEGER NOT NULL, windows TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS task_files(task_id TEXT REFERENCES tasks(id),file_id TEXT REFERENCES attachments(id),PRIMARY KEY(task_id,file_id));
       CREATE INDEX IF NOT EXISTS events_room_seq ON events(room_id,seq);
       CREATE INDEX IF NOT EXISTS task_supplements ON events(task_id,seq) WHERE type='task.supplemented';
       CREATE INDEX IF NOT EXISTS runs_queue ON runs(connector_id,state,created_at);
+      CREATE INDEX IF NOT EXISTS run_usage_agent_time ON run_usage(agent_id, created_at);
+      CREATE INDEX IF NOT EXISTS run_usage_room_session ON run_usage(room_id, agent_id, session_id);
       `);
     // Additive migration: preserve existing rooms, tasks, events and grants.
     const columns = new Set(
@@ -78,6 +82,15 @@ export class Store {
       )
     )
       this.db.exec('ALTER TABLE tasks ADD COLUMN handoff_prompt TEXT');
+    const sessionCols = new Set(
+      this.all('PRAGMA table_info(agent_sessions)').map((c) => c.name),
+    );
+    if (!sessionCols.has('session_id'))
+      this.db.exec('ALTER TABLE agent_sessions ADD COLUMN session_id TEXT');
+    if (!sessionCols.has('started_at'))
+      this.db.exec(
+        'ALTER TABLE agent_sessions ADD COLUMN started_at INTEGER NOT NULL DEFAULT 0',
+      );
     if (this.one('PRAGMA user_version').user_version < 3)
       this.transaction(() => {
         for (const task of this.all(
@@ -98,8 +111,8 @@ export class Store {
         }
         this.db.exec('PRAGMA user_version=3');
       });
-    if (this.one('PRAGMA user_version').user_version < 4)
-      this.db.exec('PRAGMA user_version=4');
+    if (this.one('PRAGMA user_version').user_version < 5)
+      this.db.exec('PRAGMA user_version=5');
     this.db
       .prepare('INSERT OR IGNORE INTO users VALUES(?,?)')
       .run('owner', '你');
@@ -495,6 +508,62 @@ export class Store {
   }
   snapshot(user: string, room: string) {
     this.member(user, room);
+    const agents = this.all(
+      'SELECT a.*,c.last_seen,g.active FROM agents a JOIN connectors c ON c.id=a.connector_id JOIN room_agents g ON g.agent_id=a.id WHERE g.room_id=?',
+      room,
+    );
+    const weekAgo = Date.now() - 7 * 86400000;
+    const agent_usage = agents.map((a) => {
+      const sess = this.one(
+        'SELECT session_id, started_at FROM agent_sessions WHERE room_id=? AND agent_id=?',
+        room,
+        a.id,
+      );
+      const sessRow = sess?.session_id
+        ? this.one(
+            'SELECT count(*) AS turns, coalesce(sum(input_tokens),0) AS inputTokens, coalesce(sum(cache_read_tokens),0) AS cacheReadTokens, coalesce(sum(cache_write_tokens),0) AS cacheWriteTokens, coalesce(sum(output_tokens),0) AS outputTokens, sum(cost_usd) AS costUsd FROM run_usage WHERE room_id=? AND agent_id=? AND session_id=? AND created_at>=?',
+            room,
+            a.id,
+            sess.session_id,
+            sess.started_at,
+          )
+        : null;
+      const session =
+        sessRow && sessRow.turns > 0
+          ? {
+              turns: sessRow.turns,
+              inputTokens: sessRow.inputTokens,
+              cacheReadTokens: sessRow.cacheReadTokens,
+              cacheWriteTokens: sessRow.cacheWriteTokens,
+              outputTokens: sessRow.outputTokens,
+              ...(sessRow.costUsd != null && { costUsd: sessRow.costUsd }),
+            }
+          : null;
+      if (a.owner_id !== user) return { agent_id: a.id, session };
+      const weekRow = this.one(
+        'SELECT count(*) AS runs, coalesce(sum(input_tokens),0) AS inputTokens, coalesce(sum(cache_read_tokens),0) AS cacheReadTokens, coalesce(sum(output_tokens),0) AS outputTokens, sum(cost_usd) AS costUsd FROM run_usage WHERE agent_id=? AND created_at>=?',
+        a.id,
+        weekAgo,
+      );
+      const weekly =
+        weekRow && weekRow.runs > 0
+          ? {
+              runs: weekRow.runs,
+              inputTokens: weekRow.inputTokens,
+              cacheReadTokens: weekRow.cacheReadTokens,
+              outputTokens: weekRow.outputTokens,
+              ...(weekRow.costUsd != null && { costUsd: weekRow.costUsd }),
+            }
+          : null;
+      const rlRow = this.one(
+        'SELECT captured_at, windows FROM agent_rate_limits WHERE agent_id=?',
+        a.id,
+      );
+      const rateLimits = rlRow
+        ? { capturedAt: rlRow.captured_at, windows: JSON.parse(rlRow.windows) }
+        : null;
+      return { agent_id: a.id, session, weekly, rateLimits };
+    });
     return {
       room: this.one('SELECT * FROM rooms WHERE id=?', room),
       role: this.one(
@@ -510,10 +579,8 @@ export class Store {
         'SELECT u.id,u.name,m.role FROM users u JOIN room_members m ON m.user_id=u.id WHERE m.room_id=?',
         room,
       ),
-      agents: this.all(
-        'SELECT a.*,c.last_seen,g.active FROM agents a JOIN connectors c ON c.id=a.connector_id JOIN room_agents g ON g.agent_id=a.id WHERE g.room_id=?',
-        room,
-      ),
+      agents,
+      agent_usage,
       // Shared agents can be busy in another project. Expose only activity,
       // never the other project's names, prompts, task IDs or results.
       agent_activity: this.all(
@@ -1137,6 +1204,11 @@ export class Store {
           task.id,
         );
       }
+      const prevSession = this.one(
+        'SELECT session_id, started_at FROM agent_sessions WHERE room_id=? AND agent_id=?',
+        task.room_id,
+        r.agent_id,
+      );
       this.exec(
         "UPDATE runs SET state='succeeded',result=?,session_id=?,actual_model=?,lease_until=NULL WHERE id=?",
         JSON.stringify(result),
@@ -1149,14 +1221,58 @@ export class Store {
           "SELECT json_extract(payload,'$.through_seq') seq FROM events WHERE run_id=? AND type='run.started' ORDER BY seq DESC LIMIT 1",
           runId,
         );
-        if (start?.seq != null)
+        if (start?.seq != null) {
+          const startedAt =
+            prevSession?.session_id === result.sessionId &&
+            !result.sessionRenewed &&
+            prevSession.started_at > 0
+              ? prevSession.started_at
+              : r.created_at;
           this.exec(
-            'INSERT OR REPLACE INTO agent_sessions VALUES(?,?,?,?)',
+            'INSERT OR REPLACE INTO agent_sessions(room_id, agent_id, last_run, last_seen_seq, session_id, started_at) VALUES(?,?,?,?,?,?)',
             task.room_id,
             r.agent_id,
             runId,
             start.seq,
+            result.sessionId,
+            startedAt,
           );
+        }
+      }
+      const usage =
+        result.usage ??
+        (Number.isSafeInteger(result.cacheReadTokens) &&
+        result.cacheReadTokens! >= 0
+          ? {
+              inputTokens: result.cacheReadTokens!,
+              cacheReadTokens: result.cacheReadTokens!,
+              outputTokens: 0,
+            }
+          : undefined);
+      if (usage) {
+        this.exec(
+          'INSERT OR REPLACE INTO run_usage(run_id, room_id, agent_id, session_id, phase, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, cost_usd, duration_ms, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+          runId,
+          r.room_id,
+          r.agent_id,
+          result.sessionId || null,
+          r.phase,
+          usage.inputTokens,
+          usage.cacheReadTokens,
+          usage.cacheWriteTokens ?? 0,
+          usage.outputTokens,
+          usage.costUsd ?? null,
+          usage.durationMs ?? null,
+          Date.now(),
+        );
+      }
+      if (result.rateLimits?.windows?.length) {
+        this.exec(
+          'INSERT OR REPLACE INTO agent_rate_limits(agent_id, captured_at, windows) VALUES(?,?,?)',
+          r.agent_id,
+          result.rateLimits.capturedAt,
+          JSON.stringify(result.rateLimits.windows),
+        );
       }
       this.emit(
         r.room_id,
@@ -1165,6 +1281,7 @@ export class Store {
         {
           text: result.text,
           model: result.model,
+          ...(usage && { usage }),
           ...(result.sessionRenewed && { session_renewed: true }),
           artifact_id: artifactId,
           artifact_kind: result.artifact?.kind || 'report',

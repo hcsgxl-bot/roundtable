@@ -2,6 +2,7 @@ import {
   AppError,
   maxAttachments,
   maxAttachmentBytes,
+  maxAttachmentFileBytes,
 } from '../../packages/contracts/index.ts';
 import { attachmentMime } from '../../packages/contracts/file-type.ts';
 import type { FileInput } from '../../packages/contracts/index.ts';
@@ -22,9 +23,11 @@ export function decodeFiles(inputs: FileInput[]) {
     const bytes = Buffer.from(data, 'base64');
     if (bytes.toString('base64') !== data)
       throw new AppError(400, '附件编码无效');
+    if (bytes.length > maxAttachmentFileBytes)
+      throw new AppError(413, '单个附件最多 4 MiB');
     total += bytes.length;
     if (total > maxAttachmentBytes)
-      throw new AppError(413, '附件合计最多 4 MiB');
+      throw new AppError(413, '附件合计最多 10 MiB');
     return { name, bytes, mime: attachmentMime(bytes) };
   });
 }

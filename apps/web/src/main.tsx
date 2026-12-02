@@ -5,15 +5,22 @@ import { requestId, copyText } from './browser.ts';
 import qrcode from 'qrcode-generator';
 import type { FileInput } from '../../../packages/contracts/index.ts';
 import { Composer, MentionText } from './Composer.tsx';
-import {
-  agentActivity,
-  conversationEvents,
-  latestRunProgress,
-} from './activity.ts';
+import { conversationEvents, latestRunProgress } from './activity.ts';
 import { AgentMessage, CopyTextButton } from './AgentMessage.tsx';
 import { RunProgress } from './RunProgress.tsx';
 import { Projects } from './Projects.tsx';
 import { Dialog, Icon, ProjectMenu } from './ui.tsx';
+import { PreviewPane, clientPreviewKind } from './PreviewPane.tsx';
+import type { PreviewItem } from './PreviewPane.tsx';
+import { RoomPane } from './RoomPane.tsx';
+import {
+  dict,
+  displayUserName,
+  formatRunUsage,
+  loadLocale,
+  saveLocale,
+} from './i18n.ts';
+import type { Locale } from './i18n.ts';
 
 function qrImage(url: string) {
   const code = qrcode(0, 'M');
@@ -22,20 +29,14 @@ function qrImage(url: string) {
   return code.createDataURL(5, 20);
 }
 
-const stateLabels: Record<string, string> = {
-  queued: '等待执行',
-  implementing: '正在执行',
-  reviewing: '独立评审',
-  done: '已完成',
-  needs_human: '需要你处理',
-  cancelled: '已停止',
+const nameOf = (s: any, id: string, locale: Locale) => {
+  const t = dict(locale);
+  if (id === 'system') return t.brandName;
+  const agent = s.agents.find((a: any) => a.id === id);
+  if (agent) return agent.name;
+  const member = s.members.find((m: any) => m.id === id);
+  return member ? displayUserName(member, locale) : t.memberFallback;
 };
-const nameOf = (s: any, id: string) =>
-  id === 'system'
-    ? '工作室'
-    : s.agents.find((a: any) => a.id === id)?.name ||
-      s.members.find((m: any) => m.id === id)?.name ||
-      '成员';
 class ApiError extends Error {
   constructor(
     message: string,
@@ -45,17 +46,18 @@ class ApiError extends Error {
   }
 }
 async function api(path: string, options: any = {}) {
+  const t = dict(loadLocale());
   const response = await fetch('/api' + path, {
     ...options,
     headers: { 'Content-Type': 'application/json', ...options.headers },
   }).catch(() => {
-    throw new ApiError('暂时无法连接工作室', 0);
+    throw new ApiError(t.connectFailed, 0);
   });
   const body = await response.json().catch(() => {
-    throw new ApiError('工作室响应异常', response.status);
+    throw new ApiError(t.badResponse, response.status);
   });
   if (!response.ok)
-    throw new ApiError(body.error || '请求失败', response.status);
+    throw new ApiError(body.error || t.requestFailed, response.status);
   return body;
 }
 const post = (path: string, body: any) =>
@@ -64,7 +66,22 @@ function App() {
   const [rooms, setRooms] = useState<any[]>([]),
     [switching, setSwitching] = useState(false),
     [navigation, setNavigation] = useState(false),
-    [details, setDetails] = useState(true);
+    [details, setDetails] = useState(() => {
+      try {
+        return localStorage.getItem('roundtable-inspector') === 'open';
+      } catch {
+        return false;
+      }
+    });
+  useEffect(() => {
+    try {
+      localStorage.setItem('roundtable-inspector', details ? 'open' : 'closed');
+    } catch {}
+  }, [details]);
+  const [inspectorTab, setInspectorTab] = useState<'preview' | 'room'>('room');
+  const [preview, setPreview] = useState<PreviewItem | null>(null),
+    [previewLoading, setPreviewLoading] = useState(false),
+    [previewError, setPreviewError] = useState('');
   const roomRef = useRef(''),
     loadedRoomRef = useRef(''),
     loadGeneration = useRef(0);
@@ -90,6 +107,12 @@ function App() {
       localStorage.setItem('chatroom-theme', theme);
     } catch {}
   }, [theme]);
+  const [locale, setLocale] = useState<Locale>(loadLocale);
+  const t = dict(locale);
+  useEffect(() => {
+    document.documentElement.lang = locale === 'zh' ? 'zh-CN' : 'en';
+    saveLocale(locale);
+  }, [locale]);
   const [snapshot, setSnapshot] = useState<any>(null),
     [error, setError] = useState(''),
     [loadError, setLoadError] = useState(''),
@@ -100,8 +123,7 @@ function App() {
     text: string;
     id: string;
   } | null>(null);
-  const [selected, setSelected] = useState(''),
-    [modal, setModal] = useState<any>(null),
+  const [modal, setModal] = useState<any>(null),
     [inviteName, setInviteName] = useState(''),
     [mobilePanel, setMobilePanel] = useState(false);
   const bottom = useRef<HTMLDivElement>(null),
@@ -127,7 +149,7 @@ function App() {
         list.find((r: any) => r.id === desired) ||
         list.find((r: any) => !r.archived) ||
         list[0];
-      if (!room) throw new Error('没有可访问的项目');
+      if (!room) throw new Error(dict(loadLocale()).noAccessibleProjects);
       const data = await api('/rooms/' + encodeURIComponent(room.id));
       if (generation !== loadGeneration.current) return;
       roomRef.current = room.id;
@@ -142,17 +164,12 @@ function App() {
       history.replaceState({}, '', url);
       setLoadError('');
       setLogin(false);
-      setSelected((previous) =>
-        data.tasks.some((t: any) => t.id === previous)
-          ? previous
-          : data.tasks[0]?.id || '',
-      );
     } catch (e) {
       if (generation !== loadGeneration.current) return;
       roomRef.current = loadedRoomRef.current;
       setLoadError(
         e instanceof ApiError && e.status === 0 && loadedRoomRef.current
-          ? '暂时无法连接工作室，正在重试…'
+          ? dict(loadLocale()).reconnecting
           : (e as Error).message,
       );
     } finally {
@@ -166,6 +183,9 @@ function App() {
     setSwitching(true);
     setDraftSeed(null);
     setError('');
+    setPreview(null);
+    setPreviewError('');
+    setPreviewLoading(false);
     setNavigation(false);
     setMobilePanel(false);
     await load(id);
@@ -241,8 +261,10 @@ function App() {
     bottom.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
   }, [snapshot?.room.id, events.at(-1)?.seq]);
   useEffect(() => {
-    if (snapshot) document.title = snapshot.room.name + ' · 共作';
-  }, [snapshot?.room.id, snapshot?.room.name]);
+    document.title = snapshot
+      ? `${snapshot.room.name} · ${t.brandName}`
+      : t.brandName;
+  }, [snapshot?.room.id, snapshot?.room.name, t.brandName]);
   useEffect(() => {
     const close = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -266,24 +288,16 @@ function App() {
   async function send(text: string, key: string, attachments: FileInput[]) {
     setError('');
     const room = snapshot.room.id;
-    const result = await post(
-      '/rooms/' + encodeURIComponent(room) + '/dispatches',
-      {
-        text,
-        key,
-        attachments,
-      },
-    );
+    await post('/rooms/' + encodeURIComponent(room) + '/dispatches', {
+      text,
+      key,
+      attachments,
+    });
     if (roomRef.current !== room) return;
-    if (result.task_ids[0]) setSelected(result.task_ids[0]);
     await load();
   }
   async function action(task: any, kind: string) {
-    if (
-      kind === 'retry' &&
-      !confirm('请先核对上一次执行是否已产生文件修改。确认要新建一次执行吗？')
-    )
-      return;
+    if (kind === 'retry' && !confirm(t.retryConfirm)) return;
     try {
       await post(`/tasks/${task.id}/actions`, {
         action: kind,
@@ -310,39 +324,148 @@ function App() {
       setModal({ ...pending, busy: false, error: (e as Error).message });
     }
   }
+  function openInspector(tab: 'preview' | 'room') {
+    setInspectorTab(tab);
+    if (matchMedia('(max-width:1150px)').matches) setMobilePanel(true);
+    else setDetails(true);
+  }
   async function showArtifact(id: string) {
+    openInspector('preview');
+    setPreviewLoading(true);
+    setPreviewError('');
     try {
       const a = await api(`/artifacts/${id}`);
-      let content = a.content;
+      let parsed: any = null;
       try {
-        const data = JSON.parse(content);
-        content =
-          data.summary +
-          (data.warnings?.length
-            ? '\n\n快照说明：\n' + data.warnings.join('\n')
-            : '') +
-          (data.patch ? '\n\n' + data.patch : '') +
-          (data.files?.length
-            ? '\n\n' +
-              data.files
-                .map((f: any) => `── ${f.path} ──\n${f.content}`)
-                .join('\n\n')
-            : '');
+        parsed = JSON.parse(a.content);
       } catch {}
-      setModal({
-        type: 'artifact',
-        title: '交付物快照',
-        content,
+      setPreview({
+        kind: 'diff',
+        title: t.viewDiff,
         sha: a.sha256,
+        summary:
+          typeof parsed?.summary === 'string' ? parsed.summary : a.content,
+        warnings: Array.isArray(parsed?.warnings) ? parsed.warnings : [],
+        patch: typeof parsed?.patch === 'string' ? parsed.patch : '',
+        files: Array.isArray(parsed?.files) ? parsed.files : [],
       });
     } catch (e) {
-      setError((e as Error).message);
+      setPreviewError((e as Error).message);
+    } finally {
+      setPreviewLoading(false);
+    }
+  }
+  async function openProjectFile(relPath: string) {
+    if (!snapshot) return;
+    openInspector('preview');
+    setPreviewLoading(true);
+    setPreviewError('');
+    try {
+      const roomId = snapshot.room.id;
+      const data = await api(
+        `/rooms/${encodeURIComponent(roomId)}/file?path=${encodeURIComponent(relPath)}`,
+      );
+      if (data.kind === 'image' || data.kind === 'pdf') {
+        setPreview({
+          kind: data.kind,
+          title: data.name,
+          subtitle: data.path,
+          url: data.rawUrl,
+          downloadUrl: `${data.rawUrl}&download=1`,
+        });
+      } else if (data.kind === 'markdown') {
+        setPreview({
+          kind: 'markdown',
+          title: data.name,
+          subtitle: data.path,
+          content: data.content,
+        });
+      } else {
+        setPreview({
+          kind: 'code',
+          title: data.name,
+          subtitle: data.path,
+          language: data.language,
+          content: data.content,
+        });
+      }
+    } catch (e) {
+      setPreviewError((e as Error).message);
+    } finally {
+      setPreviewLoading(false);
+    }
+  }
+  async function openAttachment(file: {
+    id: string;
+    name: string;
+    mime: string;
+  }) {
+    if (!snapshot) return;
+    const url =
+      '/api/rooms/' +
+      encodeURIComponent(snapshot.room.id) +
+      '/attachments/' +
+      encodeURIComponent(file.id);
+    const detected = clientPreviewKind(file.name, file.mime);
+    if (!detected.kind) return;
+    openInspector('preview');
+    setPreviewError('');
+    if (detected.kind === 'image') {
+      setPreviewLoading(false);
+      setPreview({
+        kind: 'image',
+        title: file.name,
+        url,
+        downloadUrl: url,
+      });
+      return;
+    }
+    if (detected.kind === 'pdf') {
+      setPreviewLoading(false);
+      setPreview({
+        kind: 'pdf',
+        title: file.name,
+        url: `${url}?inline=1`,
+        downloadUrl: url,
+      });
+      return;
+    }
+    setPreviewLoading(true);
+    try {
+      const response = await fetch(url);
+      if (!response.ok) throw new Error(t.requestFailed);
+      const buffer = await response.arrayBuffer();
+      if (buffer.byteLength > 512 * 1024)
+        throw new Error(t.fileTooLargeToPreview);
+      if (new Uint8Array(buffer).includes(0))
+        throw new Error(t.binaryNotSupported);
+      const content = new TextDecoder().decode(buffer);
+      if (detected.kind === 'markdown') {
+        setPreview({
+          kind: 'markdown',
+          title: file.name,
+          content,
+          downloadUrl: url,
+        });
+      } else {
+        setPreview({
+          kind: 'code',
+          title: file.name,
+          language: detected.language,
+          content,
+          downloadUrl: url,
+        });
+      }
+    } catch (e) {
+      setPreviewError((e as Error).message);
+    } finally {
+      setPreviewLoading(false);
     }
   }
   async function connectAgent() {
     try {
       const c = await post('/connectors', {
-        name: inviteName.trim() || '我的机器',
+        name: inviteName.trim() || t.defaultMachineName,
       });
       const config = {
         url: snapshot.share_origin || location.origin,
@@ -351,7 +474,7 @@ function App() {
         profiles: [
           {
             id: 'claude-' + requestId(),
-            name: inviteName.trim() || '我的 Claude',
+            name: inviteName.trim() || t.defaultClaudeName,
             provider: 'claude',
             model: '',
             platform: 'native',
@@ -362,7 +485,7 @@ function App() {
       };
       setModal({
         type: 'connector',
-        title: '接入我的 Agent',
+        title: t.connectAgentTitle,
         content: JSON.stringify(config, null, 2),
       });
     } catch (e) {
@@ -372,7 +495,7 @@ function App() {
   async function pairPhone() {
     try {
       const { token } = await post('/session/pair', {});
-      setModal({ type: 'pair', title: '手机扫码连接', token });
+      setModal({ type: 'pair', title: t.pairPhoneTitle, token });
     } catch (e) {
       setError((e as Error).message);
     }
@@ -387,7 +510,7 @@ function App() {
   function newProject() {
     setModal({
       type: 'project',
-      title: '新建项目',
+      title: t.newProjectTitle,
       name: '',
       key: requestId(),
       agents: snapshot.owned_agents
@@ -403,22 +526,27 @@ function App() {
     if (kind === 'rename')
       setModal({
         type: 'project',
-        title: '重命名项目',
+        title: t.renameProjectTitle,
         room: room.id,
         name: room.name,
       });
     if (kind === 'invite') {
       setInviteName('');
-      setModal({ type: 'invite', title: '邀请成员' });
+      setModal({ type: 'invite', title: t.inviteMemberTitle });
     }
     if (kind === 'agents') {
       setInviteName('');
-      setModal({ type: 'connector', title: '管理 Agent' });
+      setModal({ type: 'connector', title: t.manageAgentsTitle });
     }
     try {
       if (kind === 'folder') {
         const { path } = await api('/rooms/' + room.id + '/folder');
-        setModal({ type: 'folder', title: '项目目录', room: room.id, path });
+        setModal({
+          type: 'folder',
+          title: t.projectFolderTitle,
+          room: room.id,
+          path,
+        });
       }
       if (kind === 'pin')
         await post(`/rooms/${room.id}/preferences`, {
@@ -463,13 +591,13 @@ function App() {
   if (login)
     return (
       <div className="login">
-        <div className="brand-mark">共</div>
-        <h1>加入项目</h1>
+        <div className="brand-mark">{t.brandMark}</div>
+        <h1>{t.joinProject}</h1>
         <input
-          aria-label="邀请凭据"
+          aria-label={t.inviteTokenLabel}
           value={inviteInput}
           onChange={(e) => setInviteInput(e.target.value)}
-          placeholder="粘贴邀请凭据"
+          placeholder={t.inviteTokenPlaceholder}
         />
         <button
           className="primary"
@@ -483,7 +611,7 @@ function App() {
             }
           }}
         >
-          加入工作室
+          {t.joinWorkspace}
         </button>
         {error && <p role="alert">{error}</p>}
       </div>
@@ -491,46 +619,52 @@ function App() {
   if (!snapshot)
     return (
       <div className="loading">
-        <div className="brand-mark">共</div>
-        {loadError || '加载中…'}
-        {loadError && <button onClick={connect}>重试</button>}
+        <div className="brand-mark">{t.brandMark}</div>
+        {loadError || t.loading}
+        {loadError && <button onClick={connect}>{t.retry}</button>}
       </div>
     );
   const s = snapshot;
-  const tasks = new Map<string, any>(s.tasks.map((t: any) => [t.id, t]));
-  const task = tasks.get(selected) || s.tasks[0];
+  const tasks = new Map<string, any>(
+    s.tasks.map((item: any) => [item.id, item]),
+  );
+  const activeStates = new Set([
+    'queued',
+    'implementing',
+    'reviewing',
+    'needs_human',
+  ]);
+  const activeTasks = s.tasks.filter((item: any) =>
+    activeStates.has(item.state),
+  );
+  const hasNeedsHuman = activeTasks.some(
+    (item: any) => item.state === 'needs_human',
+  );
   const progress = latestRunProgress(s.events);
   const folderName = s.local_folder?.split(/[/\\]/).filter(Boolean).at(-1);
   const localOwner = typeof s.local_folder === 'string';
-  function canSupplement(t: any) {
+  function canSupplement(item: any) {
     return (
       !s.room.archived &&
-      (t.requester_id === s.me.id || s.role === 'owner') &&
-      !['cancelled', 'needs_human'].includes(t.state)
+      (item.requester_id === s.me.id || s.role === 'owner') &&
+      !['cancelled', 'needs_human'].includes(item.state)
     );
   }
-  function openSupplement(t: any) {
+  function openSupplement(item: any) {
     setModal({
       type: 'supplement',
-      title: '补充要求',
-      taskId: t.id,
+      title: t.supplementTitle,
+      taskId: item.id,
       text: '',
       key: requestId(),
     });
   }
   function taskLinks(id: string, label: string, showSupplement: boolean) {
     const related = tasks.get(id);
-    if (!related) return null;
+    if (!related || !activeStates.has(related.state)) return null;
     return (
       <div className="task-links" key={id}>
-        <button
-          className="thread-link"
-          onClick={() => {
-            setSelected(id);
-            if (narrow) setMobilePanel(true);
-            else setDetails(true);
-          }}
-        >
+        <button className="thread-link" onClick={() => openInspector('room')}>
           {label} →
         </button>
         {showSupplement && canSupplement(related) && (
@@ -538,7 +672,7 @@ function App() {
             className="thread-link"
             onClick={() => openSupplement(related)}
           >
-            补充要求
+            {t.supplementTitle}
           </button>
         )}
       </div>
@@ -550,12 +684,19 @@ function App() {
     encodeURIComponent(s.room.id) +
     '&invite=' +
     (modal?.token || '');
+  const meName = displayUserName(s.me, locale);
+  const previewOpen = details && inspectorTab === 'preview' && preview !== null;
   return (
-    <div className={'app-shell ' + (details ? '' : 'details-hidden')}>
+    <div
+      className={
+        'app-shell ' +
+        (details ? (previewOpen ? 'preview-open' : '') : 'details-hidden')
+      }
+    >
       {navigation && (
         <button
           className="navigation-scrim"
-          aria-label="关闭项目导航"
+          aria-label={t.closeNav}
           onClick={() => setNavigation(false)}
         />
       )}
@@ -564,9 +705,9 @@ function App() {
         inert={narrow && mobilePanel}
       >
         <div className="brand">
-          <div className="brand-mark">共</div>
+          <div className="brand-mark">{t.brandMark}</div>
           <div>
-            <strong>共作</strong>
+            <strong>{t.brandName}</strong>
           </div>
         </div>
         <Projects
@@ -574,6 +715,7 @@ function App() {
           current={s.room.id}
           onSelect={chooseProject}
           onCreate={newProject}
+          locale={locale}
         />
         <div className="sidebar-actions">
           {s.role === 'owner' && !s.room.archived && (
@@ -581,30 +723,30 @@ function App() {
               className="invite-button"
               onClick={() => projectAction('invite')}
             >
-              邀请成员
+              {t.inviteMember}
             </button>
           )}
           <button
             className="invite-button"
             onClick={() => {
               setNavigation(false);
-              setModal({ type: 'settings', title: '设置' });
+              setModal({ type: 'settings', title: t.settings });
             }}
           >
             <Icon name="settings" />
-            设置
+            {t.settings}
           </button>
         </div>
         <div className="profile">
-          <span className="avatar human">{s.me.name[0]}</span>
-          <div>{s.me.name}</div>
+          <span className="avatar human">{meName[0]}</span>
+          <div>{meName}</div>
         </div>
       </aside>
       <main className="chat" inert={navigation || (narrow && mobilePanel)}>
         <header className="chat-header">
           <button
             className="icon-button navigation-toggle"
-            aria-label="项目导航"
+            aria-label={t.projectNav}
             aria-expanded={navigation}
             onClick={() => setNavigation(!navigation)}
           >
@@ -623,11 +765,12 @@ function App() {
             archived={!!s.room.archived}
             pinned={!!rooms.find((r) => r.id === s.room.id)?.pinned}
             onAction={projectAction}
+            locale={locale}
           />
           <button
             className="icon-button details-toggle"
-            aria-label="项目详情"
-            title="项目详情"
+            aria-label={t.projectDetails}
+            title={t.projectDetails}
             aria-expanded={narrow ? mobilePanel : details}
             onClick={() => {
               if (matchMedia('(max-width:1150px)').matches)
@@ -636,15 +779,22 @@ function App() {
             }}
           >
             <Icon name="panel" />
+            {activeTasks.length > 0 && (
+              <span
+                className={
+                  'active-dot ' + (hasNeedsHuman ? 'danger' : 'working')
+                }
+              />
+            )}
           </button>
         </header>
         <div className="conversation">
           {switching ? (
-            <div className="empty">加载中…</div>
+            <div className="empty">{t.loading}</div>
           ) : !events.length ? (
             <div className="empty">
               <h2>{s.room.name}</h2>
-              <p>暂无消息</p>
+              <p>{t.noMessages}</p>
             </div>
           ) : (
             events.map((e: any) => {
@@ -655,66 +805,91 @@ function App() {
                 return (
                   <div className="system-event" key={e.seq}>
                     <span>◇</span>
-                    {e.payload.text || '任务状态已更新'}
+                    {e.payload.text || t.taskUpdated}
                   </div>
                 );
               const review = e.payload.review;
               const content =
                 e.payload.superseded && review
-                  ? '上一版本评审已结束。'
+                  ? t.prevReviewEnded
                   : review
                     ? review.verdict === 'pass'
-                      ? '评审通过。'
+                      ? t.reviewPassed
                       : review.findings
                           ?.map((finding: string) => '- ' + finding)
-                          .join('\n') || '评审需要人工核对。'
+                          .join('\n') || t.reviewNeedsHuman
                     : e.payload.text || '';
+              const actorName = nameOf(s, e.actor_id, locale);
+              const runUsageInfo =
+                e.type === 'run.completed' && e.payload.usage
+                  ? formatRunUsage(e.payload.usage, locale)
+                  : null;
               return (
                 <article
                   className={'message ' + (isProgress ? 'progress' : '')}
                   key={e.seq}
                 >
                   <span className={'avatar ' + (a?.provider || 'human')}>
-                    {a
-                      ? a.provider === 'claude'
-                        ? '✳'
-                        : '⌘'
-                      : nameOf(s, e.actor_id)[0]}
+                    {a ? (a.provider === 'claude' ? '✳' : '⌘') : actorName[0]}
                   </span>
                   <div className="message-body">
                     <div className="message-heading">
-                      <strong>{nameOf(s, e.actor_id)}</strong>
+                      <strong>{actorName}</strong>
                       {a && <span className="agent-badge">AGENT</span>}
                       <time>
-                        {new Date(e.created_at).toLocaleTimeString('zh-CN', {
-                          hour: '2-digit',
-                          minute: '2-digit',
-                        })}
+                        {new Date(e.created_at).toLocaleTimeString(
+                          locale === 'zh' ? 'zh-CN' : 'en-US',
+                          {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          },
+                        )}
                       </time>
-                      {e.payload.model && (
-                        <span className="model-label">{e.payload.model}</span>
-                      )}
-                      {e.type === 'run.completed' && content.trim() && (
-                        <CopyTextButton text={content} label="复制回复" />
+                      {(e.payload.model ||
+                        runUsageInfo?.text ||
+                        (e.type === 'run.completed' && content.trim())) && (
+                        <span className="message-meta">
+                          {e.payload.model && (
+                            <span className="model-label">
+                              {e.payload.model}
+                            </span>
+                          )}
+                          {runUsageInfo?.text && (
+                            <span
+                              className="usage-pill"
+                              title={runUsageInfo.title}
+                            >
+                              {runUsageInfo.text}
+                            </span>
+                          )}
+                          {e.type === 'run.completed' && content.trim() && (
+                            <CopyTextButton
+                              text={content}
+                              label={t.copyReply}
+                              locale={locale}
+                            />
+                          )}
+                        </span>
                       )}
                     </div>
                     {e.payload.session_renewed && (
-                      <div className="dispatch-label">
-                        已为该 Agent 开启新会话
-                      </div>
+                      <div className="dispatch-label">{t.sessionRenewed}</div>
                     )}
                     {e.type === 'task.created' && (
                       <div className="dispatch-label">
-                        交给 {nameOf(s, e.payload.agent_id)}
-                        {e.payload.reviewer_id &&
-                          ` · ${nameOf(s, e.payload.reviewer_id)} 独立评审`}
+                        {t.assignedTo(
+                          nameOf(s, e.payload.agent_id, locale),
+                          e.payload.reviewer_id
+                            ? nameOf(s, e.payload.reviewer_id, locale)
+                            : undefined,
+                        )}
                       </div>
                     )}
                     {e.type === 'task.supplemented' && (
-                      <div className="dispatch-label">补充要求</div>
+                      <div className="dispatch-label">{t.supplementTitle}</div>
                     )}
                     {e.payload.superseded && (
-                      <div className="dispatch-label">上一任务版本</div>
+                      <div className="dispatch-label">{t.previousVersion}</div>
                     )}
                     <div
                       className={
@@ -729,10 +904,11 @@ function App() {
                           phase={e.payload.phase}
                           round={e.payload.round}
                           latest={progress.get(e.run_id)}
+                          locale={locale}
                         />
                       ) : e.type === 'run.completed' &&
                         !e.payload.superseded ? (
-                        <AgentMessage text={content} />
+                        <AgentMessage text={content} locale={locale} />
                       ) : (
                         <MentionText text={content} agents={s.agents} />
                       )}
@@ -743,16 +919,33 @@ function App() {
                         encodeURIComponent(s.room.id) +
                         '/attachments/' +
                         encodeURIComponent(f.id);
+                      const canPreview =
+                        clientPreviewKind(f.name, f.mime).kind !== null;
                       return (
                         <div className="message-file" key={f.id}>
                           {f.mime.startsWith('image/') && (
-                            <a href={url} target="_blank" rel="noreferrer">
+                            <button
+                              type="button"
+                              className="message-image-btn"
+                              onClick={() => openAttachment(f)}
+                            >
                               <img loading="lazy" src={url} alt={f.name} />
-                            </a>
+                            </button>
                           )}
-                          <a href={url} download={f.name}>
-                            {f.name}
-                          </a>
+                          <div className="message-file-row">
+                            <a href={url} download={f.name}>
+                              {f.name}
+                            </a>
+                            {canPreview && !f.mime.startsWith('image/') && (
+                              <button
+                                type="button"
+                                className="thread-link"
+                                onClick={() => openAttachment(f)}
+                              >
+                                {t.previewButton}
+                              </button>
+                            )}
+                          </div>
                         </div>
                       );
                     })}
@@ -764,7 +957,7 @@ function App() {
                         >
                           <span>▤</span>
                           <div>
-                            <strong>查看改动</strong>
+                            <strong>{t.viewDiff}</strong>
                           </div>
                           <b>↗</b>
                         </button>
@@ -772,7 +965,7 @@ function App() {
                     {e.task_id &&
                       taskLinks(
                         e.task_id,
-                        '查看关联任务',
+                        t.viewActiveTask,
                         isProgress ||
                           e.type === 'task.created' ||
                           (e.type === 'run.completed' &&
@@ -782,7 +975,9 @@ function App() {
                     {e.payload.task_ids?.map((id: string, index: number) =>
                       taskLinks(
                         id,
-                        `${nameOf(s, e.payload.agent_ids[index])} 的任务`,
+                        t.agentsTask(
+                          nameOf(s, e.payload.agent_ids[index], locale),
+                        ),
                         true,
                       ),
                     )}
@@ -796,7 +991,7 @@ function App() {
         <footer className="composer-area" inert={switching}>
           {streamInterrupted && !loadError && (
             <div className="connection-status" role="status">
-              实时连接中断，正在重连…
+              {t.streamInterrupted}
             </div>
           )}
           {(error || loadError) && (
@@ -814,10 +1009,10 @@ function App() {
           )}
           {s.room.archived ? (
             <div className="archive-banner">
-              <span>项目已归档</span>
+              <span>{t.projectArchived}</span>
               {s.role === 'owner' && (
                 <button onClick={() => projectAction('archive')}>
-                  恢复项目
+                  {t.restoreProject}
                 </button>
               )}
             </div>
@@ -830,20 +1025,55 @@ function App() {
               seed={draftSeed}
               onSend={send}
               onError={setError}
+              locale={locale}
             />
           )}
         </footer>
       </main>
       <aside
-        className={'inspector ' + (mobilePanel ? 'visible' : '')}
+        className={
+          'inspector ' +
+          (mobilePanel ? 'visible ' : '') +
+          (inspectorTab === 'preview' && preview ? 'wide' : '')
+        }
         hidden={!details && !mobilePanel}
         inert={navigation}
       >
         <div className="inspector-header">
-          <h2>项目详情</h2>
+          <div
+            className="inspector-tabs"
+            role="tablist"
+            aria-label={t.projectDetails}
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={inspectorTab === 'preview'}
+              className={
+                'inspector-tab ' + (inspectorTab === 'preview' ? 'active' : '')
+              }
+              onClick={() => setInspectorTab('preview')}
+            >
+              {t.tabPreview}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={inspectorTab === 'room'}
+              className={
+                'inspector-tab ' + (inspectorTab === 'room' ? 'active' : '')
+              }
+              onClick={() => setInspectorTab('room')}
+            >
+              {t.tabRoom}
+              {activeTasks.length > 0 && (
+                <span className="tab-count">{activeTasks.length}</span>
+              )}
+            </button>
+          </div>
           <button
             className="icon-button"
-            aria-label="关闭项目详情"
+            aria-label={t.closeDetails}
             onClick={() => {
               setMobilePanel(false);
               if (!matchMedia('(max-width:1150px)').matches) setDetails(false);
@@ -852,182 +1082,54 @@ function App() {
             <Icon name="close" />
           </button>
         </div>
-        <section className="agent-monitor" aria-label="房间成员">
-          <div className="section-heading">
-            <h3>成员</h3>
-            {s.role === 'owner' && !s.room.archived && (
-              <button
-                className="icon-button"
-                aria-label="邀请成员"
-                title="邀请成员"
-                onClick={() => projectAction('invite')}
-              >
-                <Icon name="plus" />
-              </button>
-            )}
-          </div>
-          {s.members.map((m: any) => (
-            <div className="agent-activity" key={m.id}>
-              <span className="avatar human">{m.name[0]}</span>
-              <div>
-                <strong>
-                  {m.name}
-                  {m.id === s.me.id && m.name !== '你' ? ' · 你' : ''}
-                </strong>
-              </div>
-            </div>
-          ))}
-          {s.agents.map((a: any) => {
-            const activity = agentActivity(a, s.agent_activity || s.runs);
-            return (
-              <div className="agent-activity" key={a.id}>
-                <span className={'avatar ' + a.provider}>
-                  {a.provider === 'claude' ? '✳' : '⌘'}
-                </span>
-                <div>
-                  <strong>{a.name}</strong>
-                  <small>{a.model || '原生 CLI'}</small>
-                </div>
-                {a.owner_id === s.me.id && !s.room.archived && (
-                  <button
-                    className="thread-link"
-                    onClick={async () => {
-                      if (!confirm(`重置 ${a.name} 在当前项目的执行会话？`))
-                        return;
-                      try {
-                        await post(
-                          `/rooms/${encodeURIComponent(s.room.id)}/agents/${encodeURIComponent(a.id)}/reset-session`,
-                          {},
-                        );
-                        await load();
-                      } catch (e) {
-                        setError((e as Error).message);
-                      }
-                    }}
-                  >
-                    重置会话
-                  </button>
-                )}
-                <span
-                  className={'activity-state ' + activity.kind}
-                  title={
-                    activity.kind === 'offline'
-                      ? '执行端心跳已中断'
-                      : activity.kind === 'disabled'
-                        ? '房间调用已停用'
-                        : '执行端在线'
-                  }
-                >
-                  <i />
-                  {activity.label}
-                </span>
-              </div>
-            );
-          })}
-        </section>
-        <div className="section-heading">
-          <h3>任务</h3>
-        </div>
-        <div className="task-list">
-          {!s.tasks.length ? (
-            <div className="no-tasks">暂无任务</div>
-          ) : (
-            s.tasks.map((t: any) => (
-              <button
-                className={'task-item ' + (task?.id === t.id ? 'selected' : '')}
-                key={t.id}
-                onClick={() => setSelected(t.id)}
-              >
-                <span className={'task-state ' + t.state}>
-                  {stateLabels[t.state]}
-                </span>
-                <strong>{t.prompt}</strong>
-                <small>
-                  {nameOf(s, t.agent_id)}
-                  {t.reviewer_id ? ` → ${nameOf(s, t.reviewer_id)}` : ''}
-                </small>
-              </button>
-            ))
-          )}
-        </div>
-        {task && (
-          <div className="task-details">
-            <span className="eyebrow">当前任务</span>
-            <h3>{task.prompt}</h3>
-            {task.reviewer_id && (
-              <div className="steps">
-                {[
-                  ['execute', '执行'],
-                  ['review', '评审'],
-                ].map(([phase, label], i) => {
-                  const completed =
-                    phase === 'execute'
-                      ? !!task.artifact_id
-                      : task.state === 'done';
-                  return (
-                    <div
-                      className={'step ' + (completed ? 'completed' : '')}
-                      key={phase}
-                    >
-                      <i>{completed ? '✓' : i + 1}</i>
-                      <span>{label}</span>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-            {task.notify_id && (
-              <p className="round">
-                {task.handoff_prompt ? '完成后交给' : '完成后通知'}{' '}
-                {nameOf(s, task.notify_id)}
-              </p>
-            )}
-            {task.round > 0 && (
-              <p className="round">
-                返工 {task.round} / {task.max_rounds} 轮
-              </p>
-            )}
-            {task.pending_supplement ? (
-              <p className="round">补充已保存 · 当前阶段结束后继续</p>
-            ) : null}
-            {task.artifact_id && (
-              <button
-                className="secondary full"
-                onClick={() => showArtifact(task.artifact_id)}
-              >
-                查看结果快照 ↗
-              </button>
-            )}
-            {task.state === 'needs_human' && (
-              <button
-                className="secondary full"
-                onClick={() => action(task, 'retry')}
-              >
-                核对后重试
-              </button>
-            )}
-            {canSupplement(task) && (
-              <button
-                className="secondary full"
-                onClick={() => openSupplement(task)}
-              >
-                补充要求
-              </button>
-            )}
-            {!['done', 'cancelled'].includes(task.state) && (
-              <button
-                className="stop full"
-                onClick={() => action(task, 'stop')}
-              >
-                停止任务
-              </button>
-            )}
-          </div>
+        {inspectorTab === 'preview' ? (
+          <PreviewPane
+            roomId={s.room.id}
+            refreshKey={s.events.at(-1)?.seq || 0}
+            active={(details || mobilePanel) && inspectorTab === 'preview'}
+            events={s.events}
+            item={preview}
+            loading={previewLoading}
+            error={previewError}
+            locale={locale}
+            onClear={() => {
+              setPreview(null);
+              setPreviewError('');
+            }}
+            onOpenProjectFile={openProjectFile}
+            onOpenArtifact={showArtifact}
+            onOpenAttachment={openAttachment}
+          />
+        ) : (
+          <RoomPane
+            snapshot={s}
+            locale={locale}
+            progress={progress}
+            canSupplement={canSupplement}
+            nameOf={nameOf}
+            onInvite={() => projectAction('invite')}
+            onResetSession={async (a) => {
+              if (!confirm(t.resetSessionConfirm(a.name))) return;
+              try {
+                await post(
+                  `/rooms/${encodeURIComponent(s.room.id)}/agents/${encodeURIComponent(a.id)}/reset-session`,
+                  {},
+                );
+                await load();
+              } catch (e) {
+                setError((e as Error).message);
+              }
+            }}
+            onOpenDiff={showArtifact}
+            onAction={action}
+            onSupplement={openSupplement}
+          />
         )}
       </aside>
       {modal && (
         <Dialog
-          title={modal.title}
+          title={modal.type === 'settings' ? t.settings : modal.title}
+          locale={locale}
           onClose={() => {
             if (!modal.busy) setModal(null);
           }}
@@ -1054,7 +1156,7 @@ function App() {
                 }
               }}
             >
-              <label htmlFor="folder-path">本机工作目录</label>
+              <label htmlFor="folder-path">{t.localFolderLabel}</label>
               <input
                 autoFocus
                 id="folder-path"
@@ -1073,19 +1175,19 @@ function App() {
                   disabled={modal.busy}
                   onClick={() => setModal(null)}
                 >
-                  取消
+                  {t.cancel}
                 </button>
                 <button
                   className="primary"
                   disabled={modal.busy || !modal.path.trim()}
                 >
-                  保存
+                  {t.save}
                 </button>
               </div>
             </form>
           ) : modal.type === 'project' ? (
             <form onSubmit={saveProject}>
-              <label htmlFor="project-name">项目名称</label>
+              <label htmlFor="project-name">{t.projectNameLabel}</label>
               <input
                 id="project-name"
                 autoFocus
@@ -1098,7 +1200,7 @@ function App() {
                 s.me.id === 'owner' &&
                 ['127.0.0.1', 'localhost'].includes(location.hostname) && (
                   <>
-                    <label htmlFor="new-folder">本机工作目录（可选）</label>
+                    <label htmlFor="new-folder">{t.localFolderOptional}</label>
                     <input
                       id="new-folder"
                       value={modal.folder || ''}
@@ -1131,7 +1233,7 @@ function App() {
                       />
                       <span>
                         {a.name}
-                        <small>{a.model || '原生 CLI'}</small>
+                        <small>{a.model || t.nativeCli}</small>
                       </span>
                     </label>
                   ))}
@@ -1148,20 +1250,24 @@ function App() {
                   disabled={modal.busy}
                   onClick={() => setModal(null)}
                 >
-                  取消
+                  {t.cancel}
                 </button>
                 <button
                   className="primary"
                   disabled={modal.busy || !modal.name.trim()}
                 >
-                  {modal.busy ? '保存中…' : modal.room ? '保存' : '创建项目'}
+                  {modal.busy
+                    ? t.saving
+                    : modal.room
+                      ? t.save
+                      : t.createProject}
                 </button>
               </div>
             </form>
           ) : modal.type === 'supplement' ? (
             <form onSubmit={saveSupplement}>
               <textarea
-                aria-label="补充要求"
+                aria-label={t.supplementAria}
                 autoFocus
                 rows={4}
                 maxLength={4000}
@@ -1182,28 +1288,39 @@ function App() {
                   disabled={modal.busy}
                   onClick={() => setModal(null)}
                 >
-                  取消
+                  {t.cancel}
                 </button>
                 <button
                   className="primary"
                   disabled={modal.busy || !modal.text.trim()}
                 >
-                  {modal.busy ? '保存中…' : '保存'}
+                  {modal.busy ? t.saving : t.save}
                 </button>
               </div>
             </form>
           ) : modal.type === 'settings' ? (
             <>
               <div className="setting-row">
-                <label htmlFor="theme">外观</label>
+                <label htmlFor="theme">{t.appearance}</label>
                 <select
                   id="theme"
                   value={theme}
                   onChange={(e) => setTheme(e.target.value)}
                 >
-                  <option value="system">跟随系统</option>
-                  <option value="light">浅色</option>
-                  <option value="dark">深色</option>
+                  <option value="system">{t.themeSystem}</option>
+                  <option value="light">{t.themeLight}</option>
+                  <option value="dark">{t.themeDark}</option>
+                </select>
+              </div>
+              <div className="setting-row">
+                <label htmlFor="language">{t.language}</label>
+                <select
+                  id="language"
+                  value={locale}
+                  onChange={(e) => setLocale(e.target.value as Locale)}
+                >
+                  <option value="en">English</option>
+                  <option value="zh">中文</option>
                 </select>
               </div>
               <button
@@ -1218,51 +1335,38 @@ function App() {
                 disabled={!s.share_origin}
                 onClick={pairPhone}
               >
-                <span>连接手机</span>
+                <span>{t.connectPhone}</span>
                 <Icon name="chevron" />
               </button>
             </>
-          ) : modal.type === 'artifact' ? (
-            <>
-              <p className="hash-label">SHA-256 · {modal.sha}</p>
-              <pre>{modal.content}</pre>
-            </>
           ) : modal.type === 'connector' ? (
             <>
-              <p>
-                Agent
-                在你自己的机器运行。接入并授权后，房间成员可派发当前项目的任务。
-              </p>
+              <p>{t.connectorIntro}</p>
               {modal.content ? (
                 <>
-                  <p>
-                    将配置保存到本机
-                    .local/remote-connector.json，修改项目绝对路径和 CLI
-                    配置，再运行 npm run connector。凭据有效期 30
-                    天，请仅在本人机器保存。
-                  </p>
+                  <p>{t.connectorInstructions}</p>
                   <pre>{modal.content}</pre>
                   <button
                     className="primary full"
                     onClick={() => copy(modal.content)}
                   >
-                    复制连接器配置
+                    {t.copyConnectorConfig}
                   </button>
                 </>
               ) : (
                 <>
                   <input
-                    aria-label="Agent 名字"
-                    placeholder="我的 Claude"
+                    aria-label={t.agentNameAria}
+                    placeholder={t.defaultClaudeName}
                     value={inviteName}
                     onChange={(e) => setInviteName(e.target.value)}
                   />
                   <button className="primary full" onClick={connectAgent}>
-                    创建我的连接器凭据
+                    {t.createConnectorToken}
                   </button>
                 </>
               )}
-              <p>我在此房间的 Agent 授权</p>
+              <p>{t.myRoomGrants}</p>
               {s.owned_agents
                 .map((a: any) => ({
                   ...a,
@@ -1283,39 +1387,39 @@ function App() {
                       }
                     }}
                   >
-                    {a.name} · {a.active ? '撤销房间调用权限' : '允许房间调用'}
+                    {a.name} · {a.active ? t.revokeRoomGrant : t.allowRoomGrant}
                   </button>
                 ))}
             </>
           ) : (
             <>
-              <p>
-                {modal.type === 'pair'
-                  ? '用自己的手机扫码，在浏览器打开。局域网地址需要连同一 Wi-Fi，在外使用移动数据时需要可从外网访问的地址或已连接的专用网络。链接十分钟内有效，仅可使用一次，扫码后将以你的身份进入房间。'
-                  : '邀请链接一小时内有效，仅可使用一次。协作者加入后可以查看并推进房间里已授权的工作。'}
-              </p>
+              <p>{modal.type === 'pair' ? t.pairDesc : t.inviteDesc}</p>
               {modal.token ? (
                 <>
                   <img
                     className="invite-qr"
                     src={qrImage(inviteLink)}
-                    alt="手机扫描加入房间"
+                    alt={t.qrAlt}
                   />
-                  <label>邀请链接</label>
-                  <input readOnly aria-label="加入链接" value={inviteLink} />
+                  <label>{t.inviteLinkLabel}</label>
+                  <input
+                    readOnly
+                    aria-label={t.joinLinkAria}
+                    value={inviteLink}
+                  />
                   <button
                     className="primary full"
                     onClick={() => copy(inviteLink)}
                   >
-                    复制邀请链接
+                    {t.copyInviteLink}
                   </button>
                 </>
               ) : (
                 <>
                   <input
                     autoFocus
-                    placeholder="协作者的名字"
-                    aria-label="协作者名字"
+                    placeholder={t.collaboratorNamePlaceholder}
+                    aria-label={t.collaboratorNameAria}
                     value={inviteName}
                     onChange={(e) => setInviteName(e.target.value)}
                   />
@@ -1337,7 +1441,7 @@ function App() {
                       }
                     }}
                   >
-                    创建邀请
+                    {t.createInvite}
                   </button>
                 </>
               )}

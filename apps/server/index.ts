@@ -17,6 +17,7 @@ import { AppError } from '../../packages/contracts/index.ts';
 import type { AgentConfig } from '../../packages/contracts/index.ts';
 import { Worker } from '../../packages/connector/worker.ts';
 import { initializeProject, managedProjectPath } from './projects.ts';
+import { listProjectFiles, readProjectFile } from './files.ts';
 
 export async function buildServer(
   options: {
@@ -368,7 +369,7 @@ export async function buildServer(
   app.post(
     '/api/rooms/:room/dispatches',
     {
-      bodyLimit: 6 * 1024 * 1024,
+      bodyLimit: 15 * 1024 * 1024,
       schema: bodySchema(
         {
           text: { ...text, minLength: 0 },
@@ -460,11 +461,17 @@ export async function buildServer(
       file,
     );
     if (!row) throw new AppError(404, '附件不存在');
-    const disposition = row.mime.startsWith('image/') ? 'inline' : 'attachment';
+    const inlinePdf =
+      row.mime === 'application/pdf' && (req.query as any)?.inline === '1';
+    const disposition =
+      row.mime.startsWith('image/') || inlinePdf ? 'inline' : 'attachment';
+    const csp = inlinePdf
+      ? "default-src 'none'; object-src 'self'; frame-ancestors 'self'"
+      : "default-src 'none'; sandbox";
     return reply
       .header('Cache-Control', 'private, no-store')
       .header('X-Content-Type-Options', 'nosniff')
-      .header('Content-Security-Policy', "default-src 'none'; sandbox")
+      .header('Content-Security-Policy', csp)
       .header(
         'Content-Disposition',
         disposition +
@@ -473,6 +480,68 @@ export async function buildServer(
       )
       .type(row.mime)
       .send(Buffer.from(row.bytes));
+  });
+  app.get('/api/rooms/:room/files', async (req) => {
+    const identity = user(req);
+    const { room } = req.params as { room: string };
+    store.member(identity, room);
+    const row = store.one('SELECT project_key FROM rooms WHERE id=?', room);
+    const folder = row ? projectFolder(row.project_key) : '';
+    if (!folder || !existsSync(folder))
+      return { available: false, dir: '', entries: [] };
+    return {
+      available: true,
+      ...listProjectFiles(folder, String((req.query as any)?.dir || '')),
+    };
+  });
+  app.get('/api/rooms/:room/file', async (req, reply) => {
+    const identity = user(req);
+    const { room } = req.params as { room: string };
+    store.member(identity, room);
+    const relPath = String((req.query as any)?.path || '');
+    if (!relPath) throw new AppError(400, '请指定文件路径');
+    const row = store.one('SELECT project_key FROM rooms WHERE id=?', room);
+    const folder = row ? projectFolder(row.project_key) : '';
+    if (!folder) throw new AppError(404, '当前项目未绑定本机目录');
+    const file = readProjectFile(folder, relPath);
+    if (
+      (req.query as any)?.raw === '1' &&
+      (file.kind === 'image' || file.kind === 'pdf')
+    ) {
+      const disposition =
+        (req.query as any)?.download === '1' ? 'attachment' : 'inline';
+      const csp =
+        file.kind === 'pdf' && disposition === 'inline'
+          ? "default-src 'none'; object-src 'self'; frame-ancestors 'self'"
+          : "default-src 'none'; sandbox";
+      return reply
+        .header('Cache-Control', 'private, no-store')
+        .header('X-Content-Type-Options', 'nosniff')
+        .header('Content-Security-Policy', csp)
+        .header(
+          'Content-Disposition',
+          disposition +
+            "; filename*=UTF-8''" +
+            encodeURIComponent(file.name).replace(/'/g, '%27'),
+        )
+        .type(file.mime)
+        .send(file.bytes);
+    }
+    if (file.kind === 'image' || file.kind === 'pdf')
+      return {
+        kind: file.kind,
+        path: file.path,
+        name: file.name,
+        mime: file.mime,
+        size: file.size,
+        rawUrl:
+          '/api/rooms/' +
+          encodeURIComponent(room) +
+          '/file?path=' +
+          encodeURIComponent(file.path) +
+          '&raw=1',
+      };
+    return file;
   });
   app.get('/api/artifacts/:artifact', async (req) =>
     store.artifact(user(req), (req.params as any).artifact),
@@ -604,6 +673,41 @@ export async function buildServer(
       text: { type: 'string', maxLength: 60000 },
       sessionRenewed: { type: 'boolean' },
       cacheReadTokens: { type: 'integer', minimum: 0 },
+      usage: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['inputTokens', 'cacheReadTokens', 'outputTokens'],
+        properties: {
+          inputTokens: { type: 'integer', minimum: 0 },
+          cacheReadTokens: { type: 'integer', minimum: 0 },
+          cacheWriteTokens: { type: 'integer', minimum: 0 },
+          outputTokens: { type: 'integer', minimum: 0 },
+          costUsd: { type: 'number', minimum: 0 },
+          durationMs: { type: 'integer', minimum: 0 },
+        },
+      },
+      rateLimits: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['capturedAt', 'windows'],
+        properties: {
+          capturedAt: { type: 'integer', minimum: 0 },
+          windows: {
+            type: 'array',
+            maxItems: 4,
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['windowMinutes', 'usedPercent'],
+              properties: {
+                windowMinutes: { type: 'integer', minimum: 1 },
+                usedPercent: { type: 'number', minimum: 0, maximum: 100 },
+                resetsAt: { type: 'integer', minimum: 0 },
+              },
+            },
+          },
+        },
+      },
       sessionId: str,
       model: { type: 'string', maxLength: 200 },
       artifact: {
